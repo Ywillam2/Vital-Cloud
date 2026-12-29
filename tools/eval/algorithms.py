@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -24,7 +24,7 @@ HOUR = 3600
 
 @dataclass
 class RuleConfig:
-    # —— 与 backend/config.json 的 alert 段一致 ——
+    # —— 与 backend/config.json 的 alert 段一致（基准配置 = v0.7 初始参数）——
     kSigma: float = 3.0
     windowHours: int = 360
     minSamples: int = 20
@@ -51,6 +51,17 @@ class RuleConfig:
     cooldownSec: int = 300
     gate_L: int = 3                # L-of-Q 门控：最近 Q 个有效样本里 ≥L 个异常
     gate_Q: int = 3
+
+
+# 择优后的最终参数（docs/experiment-report.md 终版 §8 / tools/eval/validate_final.py）：
+# 在基准配置（RuleConfig 默认值 = v0.7 初始参数）上只覆盖这 4 个，
+# 同步写进了 backend/config.example.json、本机 backend/config.json 和 appconfig.h 的默认值。
+FINAL_OVERRIDES = dict(K_joint=1.5, gammaV=1.2, gate_L=4, gate_Q=5)
+
+
+def final_config() -> RuleConfig:
+    """择优后的最终配置（基准配置 + FINAL_OVERRIDES）。"""
+    return replace(RuleConfig(), **FINAL_OVERRIDES)
 
 
 # ---------------------------------------------------------------------------

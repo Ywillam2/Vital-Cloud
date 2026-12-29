@@ -435,7 +435,7 @@ void AlertEngine::evaluateRisk(const VitalRecord &record)
             if (st[i].has)
                 zParts << QStringLiteral("%1 %2").arg(metricDisplayName(names.at(i))).arg(st[i].z, 0, 'f', 1);
         }
-        event.message = QStringLiteral("%1 %2%3 %4阈值 %5%3（%6基线 %7%3，波动度 %8）：%9；R=%10；Z[%11]；连续 %12 次有效采样中 %13 次异常")
+        event.message = QStringLiteral("%1 %2%3 %4阈值 %5%3（%6基线 %7%3，波动度 %8）：%9；R=%10；Z[%11]；最近 %13 次有效采样中 %12 次异常")
                             .arg(name)
                             .arg(formatMetricValue(pm, ps.value))
                             .arg(unit)

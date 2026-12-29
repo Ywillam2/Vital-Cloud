@@ -16,7 +16,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from algorithms import RuleConfig, cluster_alerts  # noqa: E402
+from algorithms import RuleConfig, cluster_alerts, final_config  # noqa: E402
 from run_eval import eval_variant, summarize  # noqa: E402
 from simulate import generate_cohort  # noqa: E402
 
@@ -73,12 +73,16 @@ def main():
     ap.add_argument("--days", type=int, default=21)
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--variant", default="R1+G+D+V+R")
+    ap.add_argument("--final-config", action="store_true",
+                    help="Python 侧用 final_config()（§8 择优配置）对照，而不是基准 RuleConfig()")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "cpp_vs_python.md"))
     args = ap.parse_args()
 
     cohort = generate_cohort(n_patients=args.patients, days=args.days, seed=args.seed)
     cpp = metrics_from_clusters(cohort, load_cpp_alerts(args.tsv))
-    py = eval_variant(cohort, RuleConfig(), args.variant)
+    py = eval_variant(cohort, final_config() if args.final_config else RuleConfig(), args.variant)
+    cfg_label = "择优配置（final_config：kJoint 1.5 / gammaV 1.2 / gate 4-5）" if args.final_config \
+        else "基准配置（RuleConfig 默认：kJoint 2.0 / gammaV 1.5 / gate 3-3）"
 
     rows = [
         ["检出率（全部）", f"{py['det_all']*100:.1f}%", f"{cpp['det_all']*100:.1f}%"],
@@ -101,6 +105,7 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         f.write("# C++ 引擎回放 vs Python 离线镜像\n\n")
         f.write(f"- 队列：{args.patients} 名虚拟患者 × {args.days} 天，1 分钟采样，种子 {args.seed}\n")
+        f.write(f"- 判定配置：{cfg_label}\n")
         f.write(f"- Python 变体：`{args.variant}`（`tools/eval/algorithms.py` 的离线镜像）\n")
         f.write("- C++ 回放：`tools/eval/cpp_replay/` —— 真实 `BaselineService::computeBaseline` / `computeVolatility` + `AlertEngine`（risk.enabled=true），数据库用 stub 收集事件\n\n")
         f.write(body + "\n")

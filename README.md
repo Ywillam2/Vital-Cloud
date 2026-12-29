@@ -27,7 +27,7 @@
 - **个体化基线 + 预警引擎**（v0.2 起，v0.4 升级为 EWMA）：每 30 秒按近 `windowHours`（默认 360 小时 = 15 天，优先用小时汇总桶）的数据算一次「EWMA 中心 ± kSigma×波动度」的个人阈值（波动度 = 1.4826×MAD，冷启动期与人群先验加权混合），逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
 - **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
 - **v0.7 联合判定**（`alert.risk.enabled=true`）：静息门控 → 方向感知单侧 Z（SpO2 只看低侧，其余只看高侧）→ 多参数联合 R_k → 波动度失稳 V_k → L-of-Q 门控；`alert_event` 新增 `trigger_rule` / `risk_score` / `z_score` / `vol_ratio`，`/api/alerts` 与看板预警页同步显示
-- **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列，对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（首版：固定阈值+门控检出 79.2%，个体化+门控+方向感知 检出 100%、误报 4.60 → 0.23 时段/人天）
+- **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列（5 个种子 × 标准 / 亚临床两个场景），对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（终版：方向感知单侧 Z 把误报 4.49 → 0.15 时段/人天、富集 64 倍；亚临床场景下 R_k 把检出 85.8% → 90.0%；择优参数已写回 config：kJoint 1.5、gammaV 1.2、gate 4/5）
 - 14 个 HTTP 接口（12 个 GET 查询 + 2 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
 
@@ -511,6 +511,7 @@ mosquitto.exe -c mosquitto.auth.conf -v
 > v0.5 已完成（基础功能）：设备在线状态（LWT 状态主题 `vital/+/status`）、拒收查询与统计、设备备注名、CSV 导出
 > v0.6 已完成（照护端看板）：`web/` 零依赖网页看板（总览 / 趋势 / 预警 / 数据质量 / 设备），原生 JS + 自绘 SVG 图表
 > v0.7 已完成（联合判定）：单侧方向 Z + V_k + R_k + L-of-Q 写进 `AlertEngine`（`alert.risk.enabled=true`）；离线仿真对照 + C++ 引擎回放见 `docs/experiment-report.md`、`tools/eval/`
+> v0.8 已完成（参数择优，2026-12-29）：对比实验终版（5 种子 × 标准/亚临床两场景）→ `alert.risk` 改 `kJoint` 2.0→1.5、`gammaV` 1.5→1.2、`gateL/gateQ` 3/3→4/5（标准场景误报 0.16→0.07 时段/人天、提前量 +10.3→+13.8 h；亚临床检出 90.8%→100%），见 `docs/experiment-report.md` §8
 
 1. **看板**：Qt 桌面端 / 网页 / Android 任选，统一调第 5 节的接口（Qt 用 `QNetworkAccessManager`，网页用 `fetch`，Android 也一样）。看板要画的：实时曲线（`/api/vital/history`）、个人基线与阈值带（`/api/baseline`）、预警列表与确认按钮（`/api/alerts` + `POST /api/alerts/ack`）
 2. **设备在线状态**：设备用 MQTT 遗嘱消息（LWT）发 `vital/{deviceId}/status`，后端订阅后更新 `device` 表 / 新增 online 字段（`/api/devices` 的 online 就能从“看最后活跃时间”升级成真正的在线状态）

@@ -13,6 +13,10 @@
      时间形状：前驱期(prodrome, 波动度先升高、均值不动) → 爬坡(ramp) → 平台(plateau) → 恢复(recovery)；
   4. 随机缺失（掉线/没戴）以 NaN 表示（对应的行不存在）。
 
+两个场景（`SCENARIOS`，generate_cohort(scenario=...)）：
+  standard     主场景
+  subclinical  亚临床场景：事件幅度 ×0.6、个体内噪声 ×0.5（用于检验 R_k / V_k 的检出增益）
+
 真值标签（Episode）字段（单位：小时，相对仿真起点）：
   t_prodrome  前驱期开始（"最早可能被发现的时刻"）
   t_onset     均值开始下降的时刻（症状启动）
@@ -23,6 +27,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -48,6 +53,31 @@ SEVERITY = {
 PRODROME_H = 24.0     # 前驱期（波动度先升高、均值不动）
 PLATEAU_H = 36.0      # 平台期
 RECOVERY_H = 24.0     # 恢复期
+
+# 两个仿真场景（只改数据生成模型，不改判定规则）：
+#   standard     主场景（上面 SEVERITY / POPULATION 的原值）
+#   subclinical  亚临床场景：事件幅度 ×0.6（每个指标只是轻轻偏离，单指标 Z 够不到 3），
+#                个体内噪声 ×0.5（否则 1 分钟采样下噪声本身就能把单指标 Z 顶过阈值）；
+#                其余（时长、伪迹、缺失、前驱期噪声放大）与主场景相同。
+# 目的：检验「多参数联合 R_k」「波动度失稳 V_k」在单指标阈值够不着的弱事件上有没有检出增益。
+SCENARIOS = {
+    "standard": dict(severity_scale=1.0, noise_scale=1.0),
+    "subclinical": dict(severity_scale=0.6, noise_scale=0.5),
+}
+
+
+def scenario_defs(scenario: str):
+    """返回该场景实际使用的 (SEVERITY, POPULATION) 深拷贝。"""
+    if scenario not in SCENARIOS:
+        raise ValueError(f"未知 scenario: {scenario}（可选 {', '.join(SCENARIOS)}）")
+    s = SCENARIOS[scenario]
+    sev = copy.deepcopy(SEVERITY)
+    for d in sev.values():
+        d["targets"] = {m: v * s["severity_scale"] for m, v in d["targets"].items()}
+    pop = copy.deepcopy(POPULATION)
+    for m in pop:
+        pop[m]["sd_within"] *= s["noise_scale"]
+    return sev, pop
 # 前驱期 / 加重期 的噪声放大倍数（波动度升高；这里假设以 SpO2 为主：文献 Clarke 2016 观察到加重前 SpO2 残差下尾变长）
 PRODROME_SD_FACTOR = {"spo2": 1.8, "hr": 1.0, "resp": 1.0, "temp": 1.0}
 
@@ -124,22 +154,23 @@ def _t_clin(onset_h: float, ramp_h: float, targets: dict) -> float:
 
 
 def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
-                    episodes_per_patient: int = 2):
-    """生成一个虚拟患者队列。返回 Patient 列表。"""
+                    episodes_per_patient: int = 2, scenario: str = "standard"):
+    """生成一个虚拟患者队列。返回 Patient 列表。scenario 见 SCENARIOS。"""
     rng = np.random.default_rng(seed)
     T = days * 1440
     ts = np.arange(T, dtype=np.int64) * FS
     hour_of_day = (ts // 3600) % 24
 
-    sev_names = list(SEVERITY.keys())
-    sev_probs = np.array([SEVERITY[s]["prob"] for s in sev_names])
+    sev_def, pop_def = scenario_defs(scenario)      # 本场景的 SEVERITY / POPULATION
+    sev_names = list(sev_def.keys())
+    sev_probs = np.array([sev_def[s]["prob"] for s in sev_names])
     sev_probs = sev_probs / sev_probs.sum()
 
     patients = []
     for i in range(n_patients):
         pid = f"v{i + 1:02d}"
         mu = {}
-        for m, p in POPULATION.items():
+        for m, p in pop_def.items():
             mu[m] = float(np.clip(rng.normal(p["mu"], p["sd_between"]), p["lo"], p["hi"]))
 
         # ---- 1) 急性加重事件（先排事件，再叠加噪声，保证噪声使用统一的 sd 倍数） ----
@@ -149,7 +180,7 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
         plan = []
         for _ in range(episodes_per_patient):
             sev = str(rng.choice(sev_names, p=sev_probs))
-            plan.append((sev, PRODROME_H + SEVERITY[sev]["ramp_h"] + PLATEAU_H + RECOVERY_H))
+            plan.append((sev, PRODROME_H + sev_def[sev]["ramp_h"] + PLATEAU_H + RECOVERY_H))
         gaps = [0.0] + [float(rng.uniform(24.0, 72.0)) for _ in range(len(plan) - 1)]
         total_need = sum(h for _, h in plan) + sum(gaps)
         cursor = float(rng.uniform(span_lo, max(span_lo, span_hi - total_need)))
@@ -163,9 +194,9 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
                 patient=pid, severity=sev,
                 t_prodrome=start,
                 t_onset=onset,
-                t_clin=_t_clin(onset, SEVERITY[sev]["ramp_h"], SEVERITY[sev]["targets"]),
+                t_clin=_t_clin(onset, sev_def[sev]["ramp_h"], sev_def[sev]["targets"]),
                 t_end=start + dur_h,
-                targets=dict(SEVERITY[sev]["targets"]),
+                targets=dict(sev_def[sev]["targets"]),
             ))
             cursor = start + dur_h
 
@@ -176,7 +207,7 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
         for ep in episodes:
             u = t_hours - ep.t_prodrome
             act = (u >= 0) & (u < (ep.t_end - ep.t_prodrome))
-            p, sd = _episode_profile(u[act], SEVERITY[ep.severity]["ramp_h"])
+            p, sd = _episode_profile(u[act], sev_def[ep.severity]["ramp_h"])
             for m in METRICS:
                 mean_shift[m][act] += p * ep.targets[m]
                 mixed = 1.0 + (PRODROME_SD_FACTOR[m] - 1.0) * sd
@@ -185,7 +216,7 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
 
         # ---- 3) 噪声 + 昼夜节律 + 缓慢漂移 ----
         values = {}
-        for m, p in POPULATION.items():
+        for m, p in pop_def.items():
             noise = rng.normal(0.0, 1.0, T) * p["sd_within"] * sd_mult[m]
             circadian = np.zeros(T)
             if m == "hr":
@@ -223,7 +254,7 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
 
         # ---- 6) 取整到传感器分辨率 + 合理范围 ----
         clip = {"spo2": (60.0, 100.0), "hr": (30.0, 200.0), "resp": (4.0, 50.0), "temp": (34.0, 42.0)}
-        for m, p in POPULATION.items():
+        for m, p in pop_def.items():
             res = p["res"]
             values[m] = np.round(values[m] / res) * res
             values[m] = np.clip(values[m], *clip[m])
@@ -271,12 +302,15 @@ if __name__ == "__main__":
     ap.add_argument("--patients", type=int, default=24)
     ap.add_argument("--days", type=int, default=21)
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--scenario", choices=list(SCENARIOS), default="standard")
     ap.add_argument("--export", default="", help="导出 CSV 的路径（给 C++ 回放 harness 用）")
     args = ap.parse_args()
 
-    cohort = generate_cohort(n_patients=args.patients, days=args.days, seed=args.seed)
+    cohort = generate_cohort(n_patients=args.patients, days=args.days, seed=args.seed,
+                             scenario=args.scenario)
     n_ep = sum(len(p.episodes) for p in cohort)
-    print(f"patients={len(cohort)} days={args.days} samples/patient={cohort[0].n} episodes={n_ep}")
+    print(f"scenario={args.scenario} patients={len(cohort)} days={args.days} "
+          f"samples/patient={cohort[0].n} episodes={n_ep}")
     if args.export:
         export_csv(cohort, args.export)
         print("exported ->", args.export)

@@ -189,7 +189,7 @@ MQTT 收到记录 → 解析/校验 → 写入 vital_record → recordStored 信
        ③ 波动度失稳：核心指标（SpO2、HR）V_k > gammaV 且 Z > kMild            （useVolatility）
        A_k = ① 或 ② 或 ③
   ⑤ L-of-Q 门控：最近 gateQ 个有效样本里，A_k=1 的个数 ≥ gateL 才报警
-       （gateL = gateQ = 3 时等价于"连续 3 次异常"）
+       （默认 4-of-5；gateL = gateQ 时就等价于"连续 gateL 次异常"）
   ⑥ 分级：3 = 现有危急值区间（只取坏方向：SpO2 ≤ critical.low，其余 ≥ critical.high）
            2 = 绝对红线 / 单指标越界 ≥ 1 个波动度（Z ≥ kSingle + 1）/ 联合命中
            1 = 其余（只由条件③触发的级别是 1）
@@ -208,9 +208,9 @@ MQTT 收到记录 → 解析/校验 → 写入 vital_record → recordStored 信
   "useVolatility": true,
   "useJoint": true,
   "kSingle": 3.0,
-  "kJoint": 2.0,
+  "kJoint": 1.5,
   "kMild": 1.0,
-  "gammaV": 1.5,
+  "gammaV": 1.2,
   "eta": 0.5,
   "weights": { "spo2": 0.45, "hr": 0.25, "resp": 0.15, "temp": 0.15 },
   "vShortHours": 12,
@@ -218,14 +218,15 @@ MQTT 收到记录 → 解析/校验 → 写入 vital_record → recordStored 信
   "sigmaMin": { "spo2": 0.5, "hr": 2.0, "resp": 1.0, "temp": 0.1 },
   "spo2Red": 88.0,
   "tempRed": 38.5,
-  "gateL": 3,
-  "gateQ": 3
+  "gateL": 4,
+  "gateQ": 5
 }
 ```
 
+- 上面是 **2026-12-29 对比实验择优后**的默认值：相对 v0.7 初始参数改了 4 个 —— `kJoint` 2.0→1.5、`gammaV` 1.5→1.2、`gateL/gateQ` 3/3→4/5（依据见 `docs/experiment-report.md` §8：标准场景误报 0.16→0.07 时段/人天、提前量 +10.3→+13.8 h；亚临床场景检出 90.8%→100%）。
 - 默认值 = 离线对照里的 `R1+G+D+V+R`（全量）那一档；把 `useVolatility` / `useJoint` / `restGate` 关掉就得到各消融变体。
 - 想退回 v0.4 逐指标判定：`"enabled": false`，其余字段随便留。
-- 改完重启 `vital-cloud`，启动日志会打印 `预警引擎已启用（v0.7 联合判定）：… kSingle=… kJoint=… gammaV=… L-of-Q=3/3 …`。
+- 改完重启 `vital-cloud`，启动日志会打印 `预警引擎已启用（v0.7 联合判定）：… kSingle=… kJoint=… gammaV=… L-of-Q=4/5 …`。
 
 ### 9.3 数据库
 
@@ -240,7 +241,7 @@ MQTT 收到记录 → 解析/校验 → 写入 vital_record → recordStored 信
 1. `mysql -u root -p < sql\upgrade_v0.7.sql`，重启 `vital-cloud`，日志出现 `预警引擎已启用（v0.7 联合判定）…`；
 2. 喂正常数据（建议 1 秒间隔跑 2~3 分钟，让基线建立、`/api/baseline` 出现 `personalized=true` 与 `volRatio`）；
 3. 跑 `vital-sim.exe --device device001 --interval 1 --scenario exacerbation --count 160`；
-4. 日志出现形如 `[预警] 设备=device001 类型=spo2_low 规则=single+joint 级别=2（警告） 血氧饱和度 90% 低于阈值 94% …：单指标超限 Z=…；多参数联合 R=…；Z[血氧 … / 心率 … / …]；连续 3 次有效采样中 3 次异常`；
+4. 日志出现形如 `[预警] 设备=device001 类型=spo2_low 规则=single+joint 级别=2（警告） 血氧饱和度 90% 低于阈值 94% …：单指标超限 Z=…；多参数联合 R=…；Z[血氧 … / 心率 … / …]；最近 5 次有效采样中 4 次异常`；
 5. `curl.exe "http://127.0.0.1:8080/api/alerts?device=device001&limit=5"` 能看到 `triggerRule` / `riskScore` / `zScore` / `volRatio`。
 
 > 与离线镜像是否一致：用 `tools/eval/cpp_replay/` 把同一份仿真队列喂给**真实 C++ 引擎**（stub 掉数据库），

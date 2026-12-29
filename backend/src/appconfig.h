@@ -47,9 +47,9 @@ struct RiskConfig {
     bool useVolatility = true;   // 条件③ + R_k 里的 V_k 项（需 risk.enabled）
     bool useJoint = true;        // 条件② R_k > kJoint
     double kSingle = 3.0;        // 条件① 单指标 Z > kSingle（或绝对红线）
-    double kJoint = 2.0;         // 条件② R_k > kJoint
+    double kJoint = 1.5;         // 条件② R_k > kJoint（2026-12-29 对比实验择优：原 2.0）
     double kMild = 1.0;          // 条件③ 要求 Z > kMild
-    double gammaV = 1.5;         // 条件③ V_k > gammaV
+    double gammaV = 1.2;         // 条件③ V_k > gammaV（对比实验择优：原 1.5）
     double eta = 0.5;            // R_k 里波动失稳项权重 η
     double weightSpo2 = 0.45;    // R_k 权重（建议合计 = 1）
     double weightHr = 0.25;
@@ -63,8 +63,8 @@ struct RiskConfig {
     double sigmaMinTemp = 0.1;
     double spo2Red = 88.0;       // 绝对红线：静息 SpO2 < 88%
     double tempRed = 38.5;       // 绝对红线：Temp ≥ 38.5℃
-    int gateL = 3;               // L-of-Q 门控：最近 gateQ 个有效样本里 ≥ gateL 个异常才报警
-    int gateQ = 3;               // （gateL == gateQ == persistCount 时等价于"连续 N 次"）
+    int gateL = 4;               // L-of-Q 门控：最近 gateQ 个有效样本里 ≥ gateL 个异常才报警（择优：4-of-5）
+    int gateQ = 5;               // （gateL == gateQ == persistCount 时等价于"连续 N 次"）
 
     double weightFor(const QString &metric) const
     {
