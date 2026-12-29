@@ -1,0 +1,58 @@
+{
+  "mqtt": {
+    "host": "127.0.0.1",
+    "port": 1883,
+    "username": "",
+    "password": "",
+    "clientId": "vital-cloud-backend",
+    "topicFilter": "vital/+/up",
+    "statusFilter": "vital/+/status",
+    "qos": 1,
+    "keepAliveSec": 60
+  },
+  "mysql": {
+    "driver": "auto",
+    "odbcDriver": "",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "vital_cloud",
+    "username": "vital",
+    "password": "Vital@2026"
+  },
+  "http": {
+    "host": "0.0.0.0",
+    "port": 8080
+  },
+  "onlineWindowSec": 120,
+  "alert": {
+    "enabled": true,
+    "analysisIntervalSec": 30,
+    "windowHours": 360,
+    "minSamples": 20,
+    "maxSamples": 5000,
+    "kSigma": 3.0,
+    "ewmaAlpha": 0.0,
+    "minSpread": { "hr": 3.0, "spo2": 0.8, "resp": 1.0, "temp": 0.15 },
+    "population": {
+      "hr":   { "low": 50, "high": 110 },
+      "spo2": { "low": 90, "high": 100 },
+      "resp": { "low": 8, "high": 30 },
+      "temp": { "low": 35.5, "high": 37.5 }
+    },
+    "critical": {
+      "hr":   { "low": 40, "high": 150 },
+      "spo2": { "low": 85, "high": 100 },
+      "resp": { "low": 6, "high": 40 },
+      "temp": { "low": 35.0, "high": 39.5 }
+    },
+    "persistCount": 3,
+    "cooldownSec": 300,
+    "notifyTopic": "alert/{deviceId}/notify"
+  },
+  "retention": {
+    "enabled": true,
+    "rawDays": 90,
+    "rejectDays": 30,
+    "checkIntervalSec": 3600
+  }
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>呼吸监护 · vital-cloud</title>
+  <meta name="description" content="慢性呼吸系统疾病居家监测 · 照护端看板">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B423C'/%3E%3Cpath d='M4 18c4 0 4-6 8-6s4 8 8 8 4-6 8-6' fill='none' stroke='%236FD3BC' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <a class="brand" href="#/overview" aria-label="回到总览">
+        <svg class="brand-wave" viewBox="0 0 120 28" aria-hidden="true">
+          <path d="M2 16c9 0 9-9 18-9s9 12 18 12 9-9 18-9 9 12 18 12 9-9 18-9 9 12 18 12" />
+        </svg>
+        <span class="brand-name">呼吸监护</span>
+        <span class="brand-sub">vital-cloud · 照护端</span>
+      </a>
+
+      <nav class="nav" id="nav" aria-label="主导航">
+        <a href="#/overview" data-view="overview">总览</a>
+        <a href="#/trend" data-view="trend">趋势</a>
+        <a href="#/alerts" data-view="alerts">预警</a>
+        <a href="#/quality" data-view="quality">数据质量</a>
+        <a href="#/devices" data-view="devices">设备</a>
+      </nav>
+
+      <div class="rail-foot">
+        <button type="button" class="api-pill" id="api-pill" title="点击修改云端服务地址">
+          <span class="dot" id="api-dot"></span>
+          <span id="api-text">连接中…</span>
+        </button>
+        <p class="rail-note">数据每 5 秒自动刷新</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="view-title">总览</h1>
+          <p class="view-sub" id="view-sub"></p>
+        </div>
+        <div class="device-switch" id="device-switch" aria-label="选择设备"></div>
+      </header>
+
+      <section class="view-root" id="view-root" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <!-- 普通 script（非 module）：双击 index.html 用 file:// 打开也能跑 -->
+  <script src="assets/js/config.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/api.js"></script>
+  <script src="assets/js/charts.js"></script>
+  <script src="assets/js/views/overview.js"></script>
+  <script src="assets/js/views/trend.js"></script>
+  <script src="assets/js/views/alerts.js"></script>
+  <script src="assets/js/views/quality.js"></script>
+  <script src="assets/js/views/devices.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>

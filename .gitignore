@@ -1,0 +1,11 @@
+# 构建产物与本地私有配置
+build/
+build-*/
+*.user
+*.user.*
+CMakeLists.txt.user
+
+# 里面写着本机 MySQL 密码，不要提交
+backend/config.json
+# 里面写着 WiFi 密码和电脑/服务器地址，不要提交
+firmware/esp32s3_vital/vital_config.h

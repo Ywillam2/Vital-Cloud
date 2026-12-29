@@ -1,0 +1,25 @@
+# ============================================================
+# vital-cloud · Mosquitto 主题权限表（ACL）
+# 放在 Mosquitto 目录下，文件名 aclfile，由 mosquitto.auth.conf 引用
+#
+# 规则：一个 user 段管到下一个 user 段为止；没列出的用户没有任何权限。
+# 开了 ACL 之后，凡是出现在这里的账号都必须同时存在于 passwd 密码文件里。
+# ============================================================
+
+# ---------- 云端后端账号：能读所有设备的上行，能写预警下发主题 ----------
+user backend
+topic read  vital/+/up
+topic read  vital/+/status
+topic write alert/+/notify
+
+# ---------- 设备账号：用户名 = 设备编号，只能写自己的上行主题 ----------
+user device001
+topic write vital/device001/up
+topic write vital/device001/status
+topic read  cmd/device001/#
+
+# 以后每加一台设备，照上面的格式再加一段，并用 mosquitto_passwd.exe passwd 新设备号 建密码
+# user device002
+# topic write vital/device002/up
+# topic write vital/device002/status
+# topic read  cmd/device002/#

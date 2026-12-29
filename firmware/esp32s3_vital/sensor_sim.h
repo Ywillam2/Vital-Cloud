@@ -1,0 +1,20 @@
+#pragma once
+
+#include <Arduino.h>
+
+#include "vital_types.h"
+
+// 模块 3：数据采集 —— 目前是“模拟数据源”
+//
+// 板子到手、传感器还没接的时候，用它产生一位“稳定期 COPD 患者”的合理数据，
+// 让“WiFi → SNTP → MQTT → 云端入库”整条链路先跑通（和 vital-sim 的 normal 场景一个思路）。
+//
+// 以后接真实传感器（MAX30102 心率血氧、体温传感器、MPU6050 活动状态等）时：
+//   保持 SensorSim::begin() / read() 两个函数名和 VitalSample 结构不变，只换这里的实现，
+//   没有的指标把对应的 hasXxx 置 false 即可（报文里就不会出现该字段），主程序一行不用改。
+namespace SensorSim {
+
+void begin();          // 初始化（随机种子、个体差异）
+VitalSample read();    // 读一次，返回这一次的生理参数
+
+}  // namespace SensorSim

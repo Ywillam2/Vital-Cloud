@@ -1,0 +1,1397 @@
+#include "databasemanager.h"
+
+#include <QDateTime>
+#include <QDebug>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QStringList>
+#include <QVariant>
+#include <QVector>
+
+namespace {
+
+// 统一的查询列，保证 recordRowToJson 取得到列名
+const QString kRecordColumns = QStringLiteral(
+    "id, device_id, ts, hr, spo2, resp, temp, activity, battery, "
+    "CAST(UNIX_TIMESTAMP(received_at) AS SIGNED) AS received_at");
+
+QJsonValue nullableInt(const QVariant &v)
+{
+    return v.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(v.toInt());
+}
+
+QJsonValue nullableString(const QVariant &v)
+{
+    return v.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(v.toString());
+}
+
+QJsonValue nullableLongLong(const QVariant &v)
+{
+    return v.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(v.toLongLong());
+}
+
+// 一行 vital_record → 接口里的记录 JSON
+QJsonObject recordRowToJson(const QSqlQuery &q)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), q.value(QStringLiteral("id")).toLongLong());
+    o.insert(QStringLiteral("deviceId"), q.value(QStringLiteral("device_id")).toString());
+
+    const qint64 ts = q.value(QStringLiteral("ts")).toLongLong();
+    o.insert(QStringLiteral("ts"), ts);
+    o.insert(QStringLiteral("tsText"),
+             QDateTime::fromSecsSinceEpoch(ts).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+
+    o.insert(QStringLiteral("hr"), nullableInt(q.value(QStringLiteral("hr"))));
+    o.insert(QStringLiteral("spo2"), nullableInt(q.value(QStringLiteral("spo2"))));
+    o.insert(QStringLiteral("resp"), nullableInt(q.value(QStringLiteral("resp"))));
+
+    const QVariant temp = q.value(QStringLiteral("temp"));
+    o.insert(QStringLiteral("temp"),
+             temp.isNull() ? QJsonValue(QJsonValue::Null)
+                           : QJsonValue(qRound(temp.toDouble() * 10.0) / 10.0));
+
+    o.insert(QStringLiteral("activity"), nullableString(q.value(QStringLiteral("activity"))));
+    o.insert(QStringLiteral("battery"), nullableInt(q.value(QStringLiteral("battery"))));
+    o.insert(QStringLiteral("receivedAt"), q.value(QStringLiteral("received_at")).toLongLong());
+    return o;
+}
+
+} // namespace
+
+DatabaseManager::DatabaseManager(const MysqlConfig &config)
+    : m_config(config)
+{
+}
+
+DatabaseManager::~DatabaseManager()
+{
+    close();
+}
+
+bool DatabaseManager::open(QString *error)
+{
+    auto fail = [error](const QString &msg) {
+        if (error)
+            *error = msg;
+        return false;
+    };
+
+    if (m_db.isValid() && m_db.isOpen())
+        return true;
+    resetConnection();   // 连过但已断开：清掉旧连接，重建同名连接
+
+    const QString driver = m_config.driver.isEmpty() ? QStringLiteral("auto") : m_config.driver;
+    const bool hasMysql = QSqlDatabase::isDriverAvailable(QStringLiteral("QMYSQL"));
+    const bool hasOdbc = QSqlDatabase::isDriverAvailable(QStringLiteral("QODBC"));
+
+    // 驱动选择说明：
+    //   QMYSQL —— Qt 的 MySQL 原生驱动插件。Qt 官方 Windows 安装包默认不带它，
+    //             需要自己编译插件（或使用别人编好的、版本和编译器完全一致的 dll）。
+    //   QODBC  —— Qt 官方 Windows 安装包自带；再装一个 MySQL Connector/ODBC，即可连 MySQL。
+    //   auto   —— 有 QMYSQL 就用 QMYSQL，否则自动走 QODBC。
+    if (driver == QLatin1String("QMYSQL")) {
+        if (!hasMysql) {
+            return fail(QStringLiteral(
+                "配置指定 mysql.driver=QMYSQL，但当前 Qt 没有 QMYSQL 驱动。\n"
+                "  建议把 mysql.driver 改成 auto 或 QODBC：Qt 自带 QODBC 插件，配合 MySQL Connector/ODBC 就能连上 MySQL。"));
+        }
+        if (!openWithMysql(error))
+            return false;
+    } else if (driver == QLatin1String("QODBC")) {
+        if (!hasOdbc)
+            return fail(QStringLiteral("配置指定 mysql.driver=QODBC，但当前 Qt 没有 QODBC 驱动（当前可用驱动：%1）")
+                            .arg(QSqlDatabase::drivers().join(QStringLiteral(", "))));
+        if (!openWithOdbc(error))
+            return false;
+    } else {
+        if (hasMysql) {
+            QString mysqlError;
+            if (openWithMysql(&mysqlError)) {
+                // QMYSQL 连上了
+            } else if (hasOdbc) {
+                // QMYSQL 插件在、但加载或连接失败（缺依赖 dll、编译版本不匹配等）：再试 QODBC
+                qWarning().noquote() << QStringLiteral("[数据库] QMYSQL 方式失败，改试 QODBC：%1").arg(mysqlError);
+                if (!openWithOdbc(error))
+                    return false;
+            } else {
+                return fail(mysqlError);
+            }
+        } else if (hasOdbc) {
+            if (!openWithOdbc(error))
+                return false;
+        } else {
+            return fail(QStringLiteral("找不到可用的数据库驱动（QMYSQL 与 QODBC 均不可用；当前可用驱动：%1）")
+                            .arg(QSqlDatabase::drivers().join(QStringLiteral(", "))));
+        }
+    }
+
+    if (!verifySchema(error)) {
+        resetConnection();
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::openWithMysql(QString *error)
+{
+    m_db = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), m_connectionName);
+    m_db.setHostName(m_config.host);
+    m_db.setPort(static_cast<quint16>(m_config.port));
+    m_db.setDatabaseName(m_config.database);
+    m_db.setUserName(m_config.username);
+    m_db.setPassword(m_config.password);
+
+    if (!m_db.open()) {
+        const QString reason = m_db.lastError().text();
+        resetConnection();
+        if (error) {
+            *error = QStringLiteral("用 QMYSQL 驱动连接 MySQL 失败（%1:%2，数据库 %3，用户 %4）：%5")
+                         .arg(m_config.host).arg(m_config.port)
+                         .arg(m_config.database, m_config.username, reason);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::openWithOdbc(QString *error)
+{
+    // MySQL Connector/ODBC 安装后，ODBC 驱动名带版本号（如 "MySQL ODBC 8.0 Unicode Driver"）。
+    // 候选：配置里指定的 mysql.odbcDriver 优先，然后从新到旧把 9.x / 8.x 都试一遍。
+    QStringList candidateNames;
+    if (!m_config.odbcDriver.trimmed().isEmpty())
+        candidateNames << m_config.odbcDriver.trimmed();
+    for (int minor = 9; minor >= 0; --minor)
+        candidateNames << QStringLiteral("MySQL ODBC 9.%1 Unicode Driver").arg(minor);
+    for (int minor = 9; minor >= 0; --minor)
+        candidateNames << QStringLiteral("MySQL ODBC 8.%1 Unicode Driver").arg(minor);
+    candidateNames << QStringLiteral("MySQL ODBC 8.0 ANSI Driver");
+
+    // 驱动名不存在时 ODBC 管理器会立刻报 “Data source name not found”（SQLSTATE IM002），
+    // 这种只是“这个候选名没装”，继续试下一个；其余错误才算真正的连接错误，记下来报给用户。
+    QString realError;
+    for (const QString &driverName : candidateNames) {
+        m_db = QSqlDatabase::addDatabase(QStringLiteral("QODBC"), m_connectionName);
+        // 完整连接串（DSN-less 写法）：不依赖在“ODBC 数据源管理器”里手工建数据源
+        m_db.setDatabaseName(QStringLiteral(
+            "DRIVER={%1};SERVER=%2;PORT=%3;DATABASE=%4;USER=%5;PASSWORD=%6;")
+            .arg(driverName, m_config.host).arg(m_config.port)
+            .arg(m_config.database, m_config.username, m_config.password));
+        if (m_db.open())
+            return true;
+
+        const QSqlError sqlError = m_db.lastError();
+        if (sqlError.text().contains(QLatin1String("Driver not loaded"))) {
+            // QODBC 插件本身都没加载起来，换多少个驱动名都没用，直接停
+            realError = QStringLiteral("Qt 的 QODBC 插件加载失败（Qt 安装里缺 QODBC 驱动插件或其依赖）：%1")
+                            .arg(sqlError.text());
+            resetConnection();
+            break;
+        }
+        const bool driverNameMissing =
+            sqlError.nativeErrorCode().startsWith(QLatin1String("IM002"))
+            || sqlError.text().contains(QLatin1String("Data source name not found"), Qt::CaseInsensitive);
+        if (!driverNameMissing && realError.isEmpty())
+            realError = QStringLiteral("驱动 [%1]：%2").arg(driverName, sqlError.text());
+        resetConnection();
+    }
+
+    if (error) {
+        *error = QStringLiteral(
+            "走 ODBC 方式连接 MySQL 失败。请依次检查：\n"
+            "  1) 是否装了 MySQL Connector/ODBC（MySQL Installer → Add → Applications → MySQL Connector/ODBC，64 位）；\n"
+            "  2) MySQL 服务是否在运行（服务名一般叫 MySQL80）；\n"
+            "  3) config.json 里 mysql 的主机、端口、账号、密码是否正确。\n"
+            "  具体错误：%1")
+            .arg(realError.isEmpty()
+                     ? QStringLiteral("所有候选 ODBC 驱动名都没找到（可能没装 MySQL Connector/ODBC；"
+                                      "也可在 config.json 的 mysql.odbcDriver 里填 ODBC 数据源管理器里看到的驱动全名）")
+                     : realError);
+    }
+    return false;
+}
+
+bool DatabaseManager::verifySchema(QString *error)
+{
+    // 只做存在性检查：确认建表脚本跑过（不修改表结构）
+    QSqlQuery check(m_db);
+    const bool execOk = check.exec(QStringLiteral(
+        "SELECT COUNT(*) FROM information_schema.tables "
+        "WHERE table_schema = DATABASE() "
+        "AND table_name IN ('device', 'vital_record', 'vital_reject', 'alert_event', "
+        "'device_baseline', 'vital_hourly', 'vital_daily')"));
+    if (!execOk) {
+        noteSqlError(check.lastError());
+        if (error) {
+            *error = QStringLiteral("连接 MySQL 成功，但检查数据表时出错：%1")
+                         .arg(check.lastError().text());
+        }
+        return false;
+    }
+    check.next();
+    if (check.value(0).toInt() < 7) {
+        if (error) {
+            *error = QStringLiteral("数据库 %1 里缺少数据表（应有 device、vital_record、vital_reject、alert_event、"
+                                    "device_baseline、vital_hourly、vital_daily 七张表）。\n"
+                                    "  全新安装：执行 sql/schema.sql；从旧版本升级：依次执行 sql/upgrade_v0.2.sql、"
+                                    "sql/upgrade_v0.3.sql、sql/upgrade_v0.4.sql（脚本都可重复执行，不会删已有数据）。")
+                         .arg(m_config.database);
+        }
+        return false;
+    }
+    return true;
+}
+
+void DatabaseManager::resetConnection()
+{
+    if (m_db.isValid() && m_db.isOpen())
+        m_db.close();
+    m_db = QSqlDatabase();
+    // 即使驱动都没加载成功（isValid 为 false），addDatabase 也可能已经把连接名登记进去了，这里按名字清掉
+    if (QSqlDatabase::contains(m_connectionName))
+        QSqlDatabase::removeDatabase(m_connectionName);
+}
+
+void DatabaseManager::close()
+{
+    resetConnection();
+}
+
+bool DatabaseManager::isOpen() const
+{
+    return m_db.isValid() && m_db.isOpen();
+}
+
+bool DatabaseManager::ensureOpen(QString *error)
+{
+    if (m_needsReopen) {
+        // 上一次操作报了连接级错误（MySQL 重启、网络闪断等）：清掉旧连接重新连
+        m_needsReopen = false;
+        resetConnection();
+    }
+    if (isOpen())
+        return true;
+    return open(error);
+}
+
+void DatabaseManager::noteSqlError(const QSqlError &e)
+{
+    if (m_needsReopen)
+        return;
+    const QString text = e.text();
+    const bool connectionLevel = e.type() == QSqlError::ConnectionError
+                                 || e.nativeErrorCode().startsWith(QLatin1String("08"))   // ODBC: SQLSTATE 08xxx = 连接异常
+                                 || text.contains(QLatin1String("gone away"), Qt::CaseInsensitive)
+                                 || text.contains(QLatin1String("Lost connection"), Qt::CaseInsensitive);
+    if (connectionLevel)
+        m_needsReopen = true;   // 不在这里立刻重连：调用方的 QSqlQuery 还没析构，下次 ensureOpen() 时再重建
+}
+
+void DatabaseManager::processError(const QSqlError &e, QString *out)
+{
+    noteSqlError(e);
+    if (out)
+        *out = e.text();
+}
+
+DatabaseManager::InsertResult DatabaseManager::insertVitalRecord(const VitalRecord &record,
+                                                                  const QString &rawJson,
+                                                                  QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return InsertResult::Error;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT IGNORE INTO vital_record "
+            "(device_id, ts, hr, spo2, resp, temp, activity, battery, raw_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))) {
+        processError(q.lastError(), error);
+        return InsertResult::Error;
+    }
+    q.addBindValue(record.deviceId);
+    q.addBindValue(record.ts);
+    q.addBindValue(record.hasHr ? QVariant(record.hr) : QVariant());
+    q.addBindValue(record.hasSpo2 ? QVariant(record.spo2) : QVariant());
+    q.addBindValue(record.hasResp ? QVariant(record.resp) : QVariant());
+    q.addBindValue(record.hasTemp ? QVariant(record.temp) : QVariant());
+    q.addBindValue(record.activity.isEmpty() ? QVariant() : QVariant(record.activity));
+    q.addBindValue(record.hasBattery ? QVariant(record.battery) : QVariant());
+    q.addBindValue(rawJson);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return InsertResult::Error;
+    }
+    // INSERT IGNORE 命中唯一键 uk_device_ts 时不报错，只是影响行数为 0
+    if (q.numRowsAffected() == 0)
+        return InsertResult::Duplicate;
+    return InsertResult::Inserted;
+}
+
+bool DatabaseManager::insertReject(const QString &deviceId, const QString &topic,
+                                   const QByteArray &payload, const QString &reason, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QString payloadText = QString::fromUtf8(payload);
+    if (payloadText.size() > 4000)
+        payloadText.truncate(4000);
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO vital_reject (device_id, topic, payload, reason) VALUES (?, ?, ?, ?)"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId.isEmpty() ? QVariant() : QVariant(deviceId));
+    q.addBindValue(topic.left(128));
+    q.addBindValue(payloadText);
+    q.addBindValue(reason.left(255));
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::touchDevice(const QString &deviceId, qint64 ts, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    // 第一次收到该设备的数据就自动登记；之后只刷新最近活跃时间
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO device (device_id, last_seen_ts, last_seen_at) VALUES (?, ?, NOW()) "
+            "ON DUPLICATE KEY UPDATE "
+            "last_seen_ts = GREATEST(COALESCE(last_seen_ts, 0), ?), last_seen_at = NOW()"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(ts);
+    q.addBindValue(ts);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::queryDevices(int onlineWindowSec, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    // online 优先用设备状态主题（LWT）上报的 online 列；设备从没上报过状态（online IS NULL）时
+    // 退回“最近 onlineWindowSec 秒内有数据就算在线”的旧判断
+    if (!q.prepare(QStringLiteral(
+            "SELECT device_id, display_name, last_seen_ts, "
+            "  CAST(UNIX_TIMESTAMP(last_seen_at) AS SIGNED) AS last_seen_at, "
+            "  CAST(UNIX_TIMESTAMP(status_updated_at) AS SIGNED) AS status_updated_at, "
+            "  COALESCE(online, (last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= ?)) AS is_online "
+            "FROM device ORDER BY device_id"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(onlineWindowSec);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    while (q.next()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("deviceId"), q.value(QStringLiteral("device_id")).toString());
+        o.insert(QStringLiteral("displayName"), nullableString(q.value(QStringLiteral("display_name"))));
+        o.insert(QStringLiteral("lastSeenTs"), nullableLongLong(q.value(QStringLiteral("last_seen_ts"))));
+        o.insert(QStringLiteral("lastSeenAt"), nullableLongLong(q.value(QStringLiteral("last_seen_at"))));
+        o.insert(QStringLiteral("statusUpdatedAt"), nullableLongLong(q.value(QStringLiteral("status_updated_at"))));
+        o.insert(QStringLiteral("online"), q.value(QStringLiteral("is_online")).toInt() == 1);
+        rows.append(o);
+    }
+    return true;
+}
+
+bool DatabaseManager::queryLatest(const QString &deviceId, QJsonObject &recordJson, bool &found,
+                                  QString *error)
+{
+    found = false;
+    recordJson = QJsonObject();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT %1 FROM vital_record WHERE device_id = ? "
+                                  "ORDER BY ts DESC LIMIT 1").arg(kRecordColumns))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (q.next()) {
+        recordJson = recordRowToJson(q);
+        found = true;
+    }
+    return true;
+}
+
+bool DatabaseManager::queryHistory(const QString &deviceId, qint64 fromTs, qint64 toTs, int limit,
+                                   QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT %1 FROM vital_record WHERE device_id = ? AND ts >= ? AND ts <= ? "
+            "ORDER BY ts DESC LIMIT ?").arg(kRecordColumns))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+    q.addBindValue(toTs);
+    q.addBindValue(limit);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    // 先按时间倒序取最近 limit 条，再翻成时间升序返回，方便画曲线
+    QVector<QJsonObject> desc;
+    while (q.next())
+        desc.append(recordRowToJson(q));
+    for (qsizetype i = desc.size() - 1; i >= 0; --i)
+        rows.append(desc.at(i));
+    return true;
+}
+
+bool DatabaseManager::queryStats(const QString &deviceId, qint64 fromTs, QJsonObject &stats,
+                                 QString *error)
+{
+    stats = QJsonObject();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT COUNT(*) AS n, "
+            "AVG(hr) AS hr_avg, MIN(hr) AS hr_min, MAX(hr) AS hr_max, "
+            "AVG(spo2) AS spo2_avg, MIN(spo2) AS spo2_min, MAX(spo2) AS spo2_max, "
+            "AVG(resp) AS resp_avg, MIN(resp) AS resp_min, MAX(resp) AS resp_max, "
+            "AVG(temp) AS temp_avg, MIN(temp) AS temp_min, MAX(temp) AS temp_max "
+            "FROM vital_record WHERE device_id = ? AND ts >= ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+
+    if (!q.exec() || !q.next()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    stats.insert(QStringLiteral("count"), q.value(QStringLiteral("n")).toLongLong());
+
+    auto metric = [&q](const QString &prefix) {
+        QJsonObject m;
+        auto num = [](const QVariant &v) -> QJsonValue {
+            if (v.isNull())
+                return QJsonValue(QJsonValue::Null);
+            return QJsonValue(qRound(v.toDouble() * 10.0) / 10.0);
+        };
+        m.insert(QStringLiteral("avg"), num(q.value(prefix + QStringLiteral("_avg"))));
+        m.insert(QStringLiteral("min"), num(q.value(prefix + QStringLiteral("_min"))));
+        m.insert(QStringLiteral("max"), num(q.value(prefix + QStringLiteral("_max"))));
+        return m;
+    };
+    stats.insert(QStringLiteral("hr"), metric(QStringLiteral("hr")));
+    stats.insert(QStringLiteral("spo2"), metric(QStringLiteral("spo2")));
+    stats.insert(QStringLiteral("resp"), metric(QStringLiteral("resp")));
+    stats.insert(QStringLiteral("temp"), metric(QStringLiteral("temp")));
+    return true;
+}
+
+// =====================================================================
+// 个体化基线（定时分析）
+// =====================================================================
+
+bool DatabaseManager::queryDeviceIds(QStringList &ids, QString *error)
+{
+    ids.clear();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT device_id FROM device ORDER BY device_id"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    while (q.next())
+        ids << q.value(0).toString();
+    return true;
+}
+
+bool DatabaseManager::queryMetricSamples(const QString &deviceId, const QString &metric, qint64 fromTs,
+                                         int maxSamples, QVector<double> &values, qint64 &minTs,
+                                         qint64 &maxTs, QString *error)
+{
+    values.clear();
+    minTs = 0;
+    maxTs = 0;
+
+    // metric 要拼进 SQL 列名，只允许白名单里的四个，避免注入
+    static const QStringList allowed = {
+        QStringLiteral("hr"), QStringLiteral("spo2"), QStringLiteral("resp"), QStringLiteral("temp"),
+    };
+    if (!allowed.contains(metric)) {
+        if (error)
+            *error = QStringLiteral("未知指标：%1").arg(metric);
+        return false;
+    }
+
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT ts, %1 FROM vital_record "
+                                  "WHERE device_id = ? AND ts >= ? AND %1 IS NOT NULL "
+                                  "ORDER BY ts DESC LIMIT ?").arg(metric))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+    q.addBindValue(maxSamples);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    // 查询取的是“最新 maxSamples 条”（时间倒序），这里翻回时间正序
+    QVector<qint64> stamps;
+    QVector<double> valueDesc;
+    while (q.next()) {
+        stamps.append(q.value(0).toLongLong());
+        valueDesc.append(q.value(1).toDouble());
+    }
+    values.reserve(valueDesc.size());
+    for (qsizetype i = valueDesc.size() - 1; i >= 0; --i)
+        values.append(valueDesc.at(i));
+    if (!stamps.isEmpty()) {
+        minTs = stamps.last();    // 倒序列表的最后一个是最早的
+        maxTs = stamps.first();
+    }
+    return true;
+}
+
+bool DatabaseManager::upsertBaseline(const Baseline &baseline, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    const QVariant center = baseline.sampleCount > 0 ? QVariant(baseline.center) : QVariant();
+    const QVariant spread = baseline.sampleCount > 0 ? QVariant(baseline.spread) : QVariant();
+    const QVariant windowStart = baseline.windowStartTs > 0 ? QVariant(baseline.windowStartTs) : QVariant();
+    const QVariant windowEnd = baseline.windowEndTs > 0 ? QVariant(baseline.windowEndTs) : QVariant();
+    const int personalized = baseline.personalized ? 1 : 0;
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO device_baseline "
+            "(device_id, metric, sample_count, center, spread, low_limit, high_limit, personalized, "
+            " window_start_ts, window_end_ts, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3)) "
+            "ON DUPLICATE KEY UPDATE "
+            "sample_count = ?, center = ?, spread = ?, low_limit = ?, high_limit = ?, "
+            "personalized = ?, window_start_ts = ?, window_end_ts = ?, updated_at = NOW(3)"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(baseline.deviceId);
+    q.addBindValue(baseline.metric);
+    q.addBindValue(baseline.sampleCount);
+    q.addBindValue(center);
+    q.addBindValue(spread);
+    q.addBindValue(baseline.lowLimit);
+    q.addBindValue(baseline.highLimit);
+    q.addBindValue(personalized);
+    q.addBindValue(windowStart);
+    q.addBindValue(windowEnd);
+    // ON DUPLICATE KEY UPDATE 部分
+    q.addBindValue(baseline.sampleCount);
+    q.addBindValue(center);
+    q.addBindValue(spread);
+    q.addBindValue(baseline.lowLimit);
+    q.addBindValue(baseline.highLimit);
+    q.addBindValue(personalized);
+    q.addBindValue(windowStart);
+    q.addBindValue(windowEnd);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::queryBaselines(const QString &deviceId, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    const QString selectSql = QStringLiteral(
+        "SELECT device_id, metric, sample_count, center, spread, low_limit, high_limit, personalized, "
+        "window_start_ts, window_end_ts, CAST(UNIX_TIMESTAMP(updated_at) AS SIGNED) AS updated_at "
+        "FROM device_baseline ");
+
+    QSqlQuery q(m_db);
+    const bool prepared = deviceId.isEmpty()
+        ? q.prepare(selectSql + QStringLiteral("ORDER BY device_id, metric"))
+        : q.prepare(selectSql + QStringLiteral("WHERE device_id = ? ORDER BY device_id, metric"));
+    if (!prepared) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!deviceId.isEmpty())
+        q.addBindValue(deviceId);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    auto doubleJson = [](const QVariant &v) -> QJsonValue {
+        if (v.isNull())
+            return QJsonValue(QJsonValue::Null);
+        return QJsonValue(qRound(v.toDouble() * 100.0) / 100.0);
+    };
+
+    while (q.next()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("deviceId"), q.value(QStringLiteral("device_id")).toString());
+        o.insert(QStringLiteral("metric"), q.value(QStringLiteral("metric")).toString());
+        o.insert(QStringLiteral("sampleCount"), q.value(QStringLiteral("sample_count")).toInt());
+        o.insert(QStringLiteral("center"), doubleJson(q.value(QStringLiteral("center"))));
+        o.insert(QStringLiteral("spread"), doubleJson(q.value(QStringLiteral("spread"))));
+        o.insert(QStringLiteral("lowLimit"), doubleJson(q.value(QStringLiteral("low_limit"))));
+        o.insert(QStringLiteral("highLimit"), doubleJson(q.value(QStringLiteral("high_limit"))));
+        o.insert(QStringLiteral("personalized"), q.value(QStringLiteral("personalized")).toInt() == 1);
+        o.insert(QStringLiteral("windowStartTs"), nullableLongLong(q.value(QStringLiteral("window_start_ts"))));
+        o.insert(QStringLiteral("windowEndTs"), nullableLongLong(q.value(QStringLiteral("window_end_ts"))));
+        o.insert(QStringLiteral("updatedAt"), q.value(QStringLiteral("updated_at")).toLongLong());
+        rows.append(o);
+    }
+    return true;
+}
+
+// =====================================================================
+// 预警事件
+// =====================================================================
+
+bool DatabaseManager::insertAlert(const AlertEvent &event, qint64 *idOut, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO alert_event "
+            "(device_id, ts, alert_type, metric, direction, level, value, threshold, "
+            " baseline_center, baseline_spread, personalized, consecutive_count, message) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(event.deviceId);
+    q.addBindValue(event.ts);
+    q.addBindValue(event.alertType);
+    q.addBindValue(event.metric);
+    q.addBindValue(event.direction);
+    q.addBindValue(event.level);
+    q.addBindValue(event.value);
+    q.addBindValue(event.threshold);
+    q.addBindValue(event.personalized ? QVariant(event.baselineCenter) : QVariant());
+    q.addBindValue(event.personalized ? QVariant(event.baselineSpread) : QVariant());
+    q.addBindValue(event.personalized ? 1 : 0);
+    q.addBindValue(event.consecutiveCount);
+    q.addBindValue(event.message.left(255));
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (idOut)
+        *idOut = q.lastInsertId().toLongLong();
+    return true;
+}
+
+bool DatabaseManager::queryAlerts(const QString &deviceId, int limit, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    const QString selectSql = QStringLiteral(
+        "SELECT id, device_id, ts, alert_type, metric, direction, level, value, threshold, "
+        "baseline_center, baseline_spread, personalized, consecutive_count, message, acknowledged, "
+        "CAST(UNIX_TIMESTAMP(acknowledged_at) AS SIGNED) AS acknowledged_at, "
+        "CAST(UNIX_TIMESTAMP(created_at) AS SIGNED) AS created_at "
+        "FROM alert_event ");
+
+    QSqlQuery q(m_db);
+    const bool prepared = deviceId.isEmpty()
+        ? q.prepare(selectSql + QStringLiteral("ORDER BY ts DESC, id DESC LIMIT ?"))
+        : q.prepare(selectSql + QStringLiteral("WHERE device_id = ? ORDER BY ts DESC, id DESC LIMIT ?"));
+    if (!prepared) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!deviceId.isEmpty())
+        q.addBindValue(deviceId);
+    q.addBindValue(limit);
+
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    auto doubleJson = [](const QVariant &v) -> QJsonValue {
+        if (v.isNull())
+            return QJsonValue(QJsonValue::Null);
+        return QJsonValue(v.toDouble());
+    };
+
+    while (q.next()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), q.value(QStringLiteral("id")).toLongLong());
+        o.insert(QStringLiteral("deviceId"), q.value(QStringLiteral("device_id")).toString());
+        const qint64 ts = q.value(QStringLiteral("ts")).toLongLong();
+        o.insert(QStringLiteral("ts"), ts);
+        o.insert(QStringLiteral("tsText"),
+                 QDateTime::fromSecsSinceEpoch(ts).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+        o.insert(QStringLiteral("alertType"), q.value(QStringLiteral("alert_type")).toString());
+        o.insert(QStringLiteral("metric"), q.value(QStringLiteral("metric")).toString());
+        o.insert(QStringLiteral("direction"), q.value(QStringLiteral("direction")).toInt());
+        const int level = q.value(QStringLiteral("level")).toInt();
+        o.insert(QStringLiteral("level"), level);
+        o.insert(QStringLiteral("levelText"), alertLevelText(level));
+        o.insert(QStringLiteral("value"), q.value(QStringLiteral("value")).toDouble());
+        o.insert(QStringLiteral("threshold"), q.value(QStringLiteral("threshold")).toDouble());
+        o.insert(QStringLiteral("baselineCenter"), doubleJson(q.value(QStringLiteral("baseline_center"))));
+        o.insert(QStringLiteral("baselineSpread"), doubleJson(q.value(QStringLiteral("baseline_spread"))));
+        o.insert(QStringLiteral("personalized"), q.value(QStringLiteral("personalized")).toInt() == 1);
+        o.insert(QStringLiteral("consecutiveCount"), q.value(QStringLiteral("consecutive_count")).toInt());
+        o.insert(QStringLiteral("message"), q.value(QStringLiteral("message")).toString());
+        o.insert(QStringLiteral("acknowledged"), q.value(QStringLiteral("acknowledged")).toInt() == 1);
+        o.insert(QStringLiteral("acknowledgedAt"), nullableLongLong(q.value(QStringLiteral("acknowledged_at"))));
+        o.insert(QStringLiteral("createdAt"), q.value(QStringLiteral("created_at")).toLongLong());
+        rows.append(o);
+    }
+    return true;
+}
+
+bool DatabaseManager::acknowledgeAlert(qint64 id, bool &found, bool &alreadyAcknowledged, QString *error)
+{
+    found = false;
+    alreadyAcknowledged = false;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT acknowledged FROM alert_event WHERE id = ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(id);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!q.next())
+        return true;   // 没有这条预警：found 保持 false
+
+    found = true;
+    if (q.value(0).toInt() == 1) {
+        alreadyAcknowledged = true;
+        return true;
+    }
+
+    QSqlQuery update(m_db);
+    if (!update.prepare(QStringLiteral(
+            "UPDATE alert_event SET acknowledged = 1, acknowledged_at = NOW(3) WHERE id = ?"))) {
+        processError(update.lastError(), error);
+        return false;
+    }
+    update.addBindValue(id);
+    if (!update.exec()) {
+        processError(update.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+// =====================================================================
+// 小时汇总（v0.3 数据量治理）
+// =====================================================================
+
+bool DatabaseManager::addHourlySamples(const VitalRecord &record, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    struct Sample { QString metric; double value; };
+    QVector<Sample> samples;
+    if (record.hasHr)
+        samples.append({QStringLiteral("hr"), static_cast<double>(record.hr)});
+    if (record.hasSpo2)
+        samples.append({QStringLiteral("spo2"), static_cast<double>(record.spo2)});
+    if (record.hasResp)
+        samples.append({QStringLiteral("resp"), static_cast<double>(record.resp)});
+    if (record.hasTemp)
+        samples.append({QStringLiteral("temp"), record.temp});
+    if (samples.isEmpty())
+        return true;
+
+    // ts 是 Unix 秒，向下取整到整点作为“小时桶”的编号
+    const qint64 bucketTs = (record.ts / 3600) * 3600;
+
+    // 增量维护：同桶再来一条就滚动更新 avg / min / max / count。
+    // 注意 MySQL 的 ON DUPLICATE KEY UPDATE 从左到右求值：avg 用的是“旧的 sample_count”，
+    // 所以 sample_count 的自增必须写在最后一行。
+    const QString sql = QStringLiteral(
+        "INSERT INTO vital_hourly "
+        "(device_id, bucket_ts, metric, sample_count, avg_value, min_value, max_value) "
+        "VALUES (?, ?, ?, 1, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE "
+        "avg_value = (avg_value * sample_count + VALUES(avg_value)) / (sample_count + 1), "
+        "min_value = LEAST(min_value, VALUES(min_value)), "
+        "max_value = GREATEST(max_value, VALUES(max_value)), "
+        "sample_count = sample_count + 1");
+
+    for (const Sample &sample : samples) {
+        QSqlQuery q(m_db);
+        if (!q.prepare(sql)) {
+            processError(q.lastError(), error);
+            return false;
+        }
+        q.addBindValue(record.deviceId);
+        q.addBindValue(bucketTs);
+        q.addBindValue(sample.metric);
+        q.addBindValue(sample.value);
+        q.addBindValue(sample.value);
+        q.addBindValue(sample.value);
+        if (!q.exec()) {
+            processError(q.lastError(), error);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DatabaseManager::queryHourlySamples(const QString &deviceId, const QString &metric, qint64 fromTs,
+                                         QVector<double> &values, qint64 &minTs, qint64 &maxTs,
+                                         QString *error)
+{
+    values.clear();
+    minTs = 0;
+    maxTs = 0;
+
+    static const QStringList allowed = {
+        QStringLiteral("hr"), QStringLiteral("spo2"), QStringLiteral("resp"), QStringLiteral("temp"),
+    };
+    if (!allowed.contains(metric)) {
+        if (error)
+            *error = QStringLiteral("未知指标：%1").arg(metric);
+        return false;
+    }
+
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT bucket_ts, avg_value FROM vital_hourly "
+            "WHERE device_id = ? AND metric = ? AND bucket_ts >= ? AND avg_value IS NOT NULL "
+            "ORDER BY bucket_ts ASC"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(metric);
+    q.addBindValue(fromTs);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    while (q.next()) {
+        const qint64 bucketTs = q.value(0).toLongLong();
+        if (minTs == 0)
+            minTs = bucketTs;
+        maxTs = bucketTs;
+        values.append(q.value(1).toDouble());
+    }
+    return true;
+}
+
+bool DatabaseManager::queryHourlyRange(const QString &deviceId, qint64 fromTs, qint64 toTs,
+                                       QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT bucket_ts, metric, sample_count, avg_value, min_value, max_value "
+            "FROM vital_hourly "
+            "WHERE device_id = ? AND bucket_ts >= ? AND bucket_ts <= ? "
+            "ORDER BY bucket_ts ASC, metric ASC"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+    q.addBindValue(toTs);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    auto doubleJson = [](const QVariant &v) -> QJsonValue {
+        if (v.isNull())
+            return QJsonValue(QJsonValue::Null);
+        return QJsonValue(qRound(v.toDouble() * 100.0) / 100.0);
+    };
+
+    while (q.next()) {
+        QJsonObject o;
+        const qint64 bucketTs = q.value(QStringLiteral("bucket_ts")).toLongLong();
+        o.insert(QStringLiteral("bucketTs"), bucketTs);
+        o.insert(QStringLiteral("bucketText"),
+                 QDateTime::fromSecsSinceEpoch(bucketTs).toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        o.insert(QStringLiteral("metric"), q.value(QStringLiteral("metric")).toString());
+        o.insert(QStringLiteral("sampleCount"), q.value(QStringLiteral("sample_count")).toInt());
+        o.insert(QStringLiteral("avg"), doubleJson(q.value(QStringLiteral("avg_value"))));
+        o.insert(QStringLiteral("min"), doubleJson(q.value(QStringLiteral("min_value"))));
+        o.insert(QStringLiteral("max"), doubleJson(q.value(QStringLiteral("max_value"))));
+        rows.append(o);
+    }
+    return true;
+}
+
+// =====================================================================
+// 数据清理（定期删除过期数据）
+// =====================================================================
+
+bool DatabaseManager::deleteOldRecords(qint64 cutoffTs, int batchLimit, int *deleted, QString *error)
+{
+    if (deleted)
+        *deleted = 0;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("DELETE FROM vital_record WHERE ts < ? ORDER BY ts LIMIT ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cutoffTs);
+    q.addBindValue(batchLimit);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (deleted)
+        *deleted = static_cast<int>(q.numRowsAffected());
+    return true;
+}
+
+bool DatabaseManager::deleteOldRejects(int days, int batchLimit, int *deleted, QString *error)
+{
+    if (deleted)
+        *deleted = 0;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    // 用服务端本地时间算截止时刻（received_at 是 DATETIME，没有时区）
+    const QString cutoff = QDateTime::currentDateTime()
+                               .addDays(-days)
+                               .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "DELETE FROM vital_reject WHERE received_at < ? ORDER BY id LIMIT ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cutoff);
+    q.addBindValue(batchLimit);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (deleted)
+        *deleted = static_cast<int>(q.numRowsAffected());
+    return true;
+}
+
+// =====================================================================
+// 日级汇总（v0.4）
+// =====================================================================
+
+bool DatabaseManager::addDailySamples(const VitalRecord &record, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    struct Sample { QString metric; double value; };
+    QVector<Sample> samples;
+    if (record.hasHr)
+        samples.append({QStringLiteral("hr"), static_cast<double>(record.hr)});
+    if (record.hasSpo2)
+        samples.append({QStringLiteral("spo2"), static_cast<double>(record.spo2)});
+    if (record.hasResp)
+        samples.append({QStringLiteral("resp"), static_cast<double>(record.resp)});
+    if (record.hasTemp)
+        samples.append({QStringLiteral("temp"), record.temp});
+    if (samples.isEmpty())
+        return true;
+
+    // 日桶按“本地日历日”取当天 0 点（和小时桶的 UTC 整点不同，日界对用户更直觉）
+    const QDate day = QDateTime::fromSecsSinceEpoch(record.ts).date();
+    const qint64 dayTs = day.startOfDay().toSecsSinceEpoch();
+
+    const QString sql = QStringLiteral(
+        "INSERT INTO vital_daily "
+        "(device_id, day_ts, metric, sample_count, avg_value, min_value, max_value) "
+        "VALUES (?, ?, ?, 1, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE "
+        "avg_value = (avg_value * sample_count + VALUES(avg_value)) / (sample_count + 1), "
+        "min_value = LEAST(min_value, VALUES(min_value)), "
+        "max_value = GREATEST(max_value, VALUES(max_value)), "
+        "sample_count = sample_count + 1");
+
+    for (const Sample &sample : samples) {
+        QSqlQuery q(m_db);
+        if (!q.prepare(sql)) {
+            processError(q.lastError(), error);
+            return false;
+        }
+        q.addBindValue(record.deviceId);
+        q.addBindValue(dayTs);
+        q.addBindValue(sample.metric);
+        q.addBindValue(sample.value);
+        q.addBindValue(sample.value);
+        q.addBindValue(sample.value);
+        if (!q.exec()) {
+            processError(q.lastError(), error);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DatabaseManager::queryDailyRange(const QString &deviceId, qint64 fromTs, qint64 toTs,
+                                      QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT day_ts, metric, sample_count, avg_value, min_value, max_value "
+            "FROM vital_daily "
+            "WHERE device_id = ? AND day_ts >= ? AND day_ts <= ? "
+            "ORDER BY day_ts ASC, metric ASC"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+    q.addBindValue(toTs);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    auto doubleJson = [](const QVariant &v) -> QJsonValue {
+        if (v.isNull())
+            return QJsonValue(QJsonValue::Null);
+        return QJsonValue(qRound(v.toDouble() * 100.0) / 100.0);
+    };
+
+    while (q.next()) {
+        QJsonObject o;
+        const qint64 dayTs = q.value(QStringLiteral("day_ts")).toLongLong();
+        o.insert(QStringLiteral("dayTs"), dayTs);
+        o.insert(QStringLiteral("dayText"),
+                 QDateTime::fromSecsSinceEpoch(dayTs).toString(QStringLiteral("yyyy-MM-dd")));
+        o.insert(QStringLiteral("metric"), q.value(QStringLiteral("metric")).toString());
+        o.insert(QStringLiteral("sampleCount"), q.value(QStringLiteral("sample_count")).toInt());
+        o.insert(QStringLiteral("avg"), doubleJson(q.value(QStringLiteral("avg_value"))));
+        o.insert(QStringLiteral("min"), doubleJson(q.value(QStringLiteral("min_value"))));
+        o.insert(QStringLiteral("max"), doubleJson(q.value(QStringLiteral("max_value"))));
+        rows.append(o);
+    }
+    return true;
+}
+
+// =====================================================================
+// 设备在线状态 / 设备管理 / 数据质量（v0.5）
+// =====================================================================
+
+bool DatabaseManager::setDeviceOnline(const QString &deviceId, bool online, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO device (device_id, online, status_updated_at) VALUES (?, ?, NOW()) "
+            "ON DUPLICATE KEY UPDATE online = ?, status_updated_at = NOW()"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(online ? 1 : 0);
+    q.addBindValue(online ? 1 : 0);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::renameDevice(const QString &deviceId, const QString &displayName, bool &found,
+                                   QString *error)
+{
+    found = false;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery update(m_db);
+    if (!update.prepare(QStringLiteral("UPDATE device SET display_name = ? WHERE device_id = ?"))) {
+        processError(update.lastError(), error);
+        return false;
+    }
+    update.addBindValue(displayName);
+    update.addBindValue(deviceId);
+    if (!update.exec()) {
+        processError(update.lastError(), error);
+        return false;
+    }
+    if (update.numRowsAffected() > 0) {
+        found = true;
+        return true;
+    }
+
+    // 影响 0 行：可能是名字没变，也可能设备不存在——再查一下
+    QSqlQuery check(m_db);
+    if (!check.prepare(QStringLiteral("SELECT COUNT(*) FROM device WHERE device_id = ?"))) {
+        processError(check.lastError(), error);
+        return false;
+    }
+    check.addBindValue(deviceId);
+    if (!check.exec() || !check.next()) {
+        processError(check.lastError(), error);
+        return false;
+    }
+    found = check.value(0).toInt() > 0;
+    return true;
+}
+
+bool DatabaseManager::queryRejects(const QString &deviceId, int limit, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    const QString selectSql = QStringLiteral(
+        "SELECT id, device_id, topic, payload, reason, "
+        "CAST(UNIX_TIMESTAMP(received_at) AS SIGNED) AS received_at "
+        "FROM vital_reject ");
+    QSqlQuery q(m_db);
+    const bool prepared = deviceId.isEmpty()
+        ? q.prepare(selectSql + QStringLiteral("ORDER BY id DESC LIMIT ?"))
+        : q.prepare(selectSql + QStringLiteral("WHERE device_id = ? ORDER BY id DESC LIMIT ?"));
+    if (!prepared) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!deviceId.isEmpty())
+        q.addBindValue(deviceId);
+    q.addBindValue(limit);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    while (q.next()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), q.value(QStringLiteral("id")).toLongLong());
+        o.insert(QStringLiteral("deviceId"), nullableString(q.value(QStringLiteral("device_id"))));
+        o.insert(QStringLiteral("topic"), nullableString(q.value(QStringLiteral("topic"))));
+        o.insert(QStringLiteral("reason"), q.value(QStringLiteral("reason")).toString());
+        const QString payload = q.value(QStringLiteral("payload")).toString();
+        o.insert(QStringLiteral("payload"), payload.left(300));
+        const qint64 receivedAt = q.value(QStringLiteral("received_at")).toLongLong();
+        o.insert(QStringLiteral("receivedAt"), receivedAt);
+        o.insert(QStringLiteral("receivedAtText"),
+                 QDateTime::fromSecsSinceEpoch(receivedAt).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+        rows.append(o);
+    }
+    return true;
+}
+
+bool DatabaseManager::queryRejectStats(int hours, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    const QString cutoff = QDateTime::currentDateTime()
+                               .addSecs(-static_cast<qint64>(hours) * 3600)
+                               .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "SELECT reason, COUNT(*) AS n FROM vital_reject "
+            "WHERE received_at >= ? GROUP BY reason ORDER BY n DESC"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cutoff);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    while (q.next()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("reason"), q.value(QStringLiteral("reason")).toString());
+        o.insert(QStringLiteral("count"), q.value(QStringLiteral("n")).toLongLong());
+        rows.append(o);
+    }
+    return true;
+}
