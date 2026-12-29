@@ -4,7 +4,7 @@
 
 现在数据源是**模拟的**（一位“稳定期 COPD 患者”的合理波动），所以**不接任何传感器也能把端 → 云整条链路跑通**；传感器到了以后只改 `sensor_sim.cpp`，主程序一行不动。
 
-> 状态：已用 PlatformIO（espressif32 9.0.0 / Arduino core 2.0.x，板子 `esp32-s3-devkitc-1`）**编译链接通过**（RAM 18.2%、Flash 28.3%，含内置的 MQTT 库）、报文组装和断网缓存的逻辑在电脑上跑过断言测试；**还没有接真的板子烧录、连 WiFi 实测**。Arduino IDE 3.x 新内核这边没条件验。第一次编译/烧录如果报错，把红色报错原文发给 Claude。
+> 状态：PlatformIO 编译链接通过（RAM 18.2%、Flash 28.3%）；**2026-12-28 已在真板 ESP32-S3 上烧录跑通**：WiFi 连接、SNTP 对时、MQTT 上报 `vital/device001/up`（QoS 1 已确认）都正常，串口可见 `[采样] … {"msgId":…,"hr":77,"spo2":96,…}` 和 `[上报] 已发布到 vital/device001/up（QoS 1 已确认）`。**待验**：云端 `[入库]` 与看板显示、断网缓存补发、LWT 离线。Arduino IDE 3.x 新内核没条件验；第一次编译/烧录如果报错，把红色报错原文发给 Claude。
 
 ---
 
