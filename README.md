@@ -1,7 +1,9 @@
 # vital-cloud · 便携式多生理参数监测仪 云端服务平台
 
 > 毕业设计《面向慢性病患者的便携式多生理参数监测仪与云端预警平台》——云端部分
-> 当前进度：**阶段五 · 基础功能补全（v0.5）**——设备在线状态（LWT）、拒收统计、设备备注名、CSV 导出 + EWMA 基线/冷启动加权 + 小时/日级汇总 + 过期清理 + 预警引擎
+> 当前进度：**v0.6 · 照护端网页看板**——个体化基线（EWMA 中心 + MAD 波动度 + 冷启动加权）+ 预警引擎（连续确认 / 分级 / 冷却 / MQTT 通知）+ 小时/日级汇总 + 过期清理 + 设备在线状态（LWT）+ 拒收统计 + CSV 导出 + `web/` 五页看板
+>
+> 先看这一页：**[docs/问题-决策-结果.md](docs/问题-决策-结果.md)** —— 每个问题怎么决策的、代码在哪、现在做到哪一步
 
 ## 1. 现在能做什么
 
@@ -14,7 +16,7 @@
         │  alert/{id}/notify（预警通知）          │  ├─ 预警引擎：连续确认/分级/冷却 → alert_event│
         └────────────（AlertNotifier 发布）◄──────┤  └─ HTTP 接口 :8080                     │
                                                  └───────────────┬────────────────────────┘
-                                                                 │ 浏览器 / curl / 以后的看板
+                                                                 │ 浏览器 / curl / web 网页看板 (v0.6)
                                                                  ▼
                                   GET /api/health · /api/devices · /api/vital/latest|history|stats
                                   GET /api/baseline · /api/alerts · POST /api/alerts/ack
@@ -22,8 +24,9 @@
 
 - `vital-sim`：不依赖板子的模拟设备，按固定间隔发心率 / 血氧 / 呼吸 / 体温（正常、渐恶化、带脏数据三种场景）
 - `vital-cloud`：订阅 MQTT → 解析校验 → 写 MySQL；不合格的报文进 `vital_reject` 留底
-- **（v0.2 新增）个体化基线 + 预警引擎**：每 30 秒按近 7 天数据算一次「中位数 ± 3×波动度」的个人阈值，逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
-- 8 个 HTTP 接口（6 个 GET 查询 + 1 个 POST 确认预警）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
+- **个体化基线 + 预警引擎**（v0.2 起，v0.4 升级为 EWMA）：每 30 秒按近 `windowHours`（默认 360 小时 = 15 天，优先用小时汇总桶）的数据算一次「EWMA 中心 ± kSigma×波动度」的个人阈值（波动度 = 1.4826×MAD，冷启动期与人群先验加权混合），逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
+- **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
+- 14 个 HTTP 接口（12 个 GET 查询 + 2 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
 
 ## 2. 目录结构
@@ -42,7 +45,7 @@ vital-cloud/
 │       ├─ mqttservice.*        QMqttClient 连接、订阅、断线重连
 │       ├─ ingestservice.*      入库流程：解析 → 校验 → 入库 / 拒收
 │       ├─ baseline.h           个体化基线数据结构
-│       ├─ baselineservice.*    定时分析：中位数 ± k×MAD → device_baseline
+│       ├─ baselineservice.*    定时分析：EWMA 中心 ± k×MAD → device_baseline
 │       ├─ alertevent.*         预警事件结构 + 指标中文名/单位
 │       ├─ alertengine.*        预警引擎：持续确认、分级、冷却、解释文案
 │       ├─ alertnotifier.*      通知调度：发布 alert/{deviceId}/notify
@@ -65,6 +68,7 @@ vital-cloud/
 ├─ web/                      ★ 照护端网页看板（零依赖，双击 web/index.html 打开；见 web/README.md）
 └─ docs/
     ├─ protocol.md           MQTT 主题 / 报文格式 / 校验规则 / 表结构 / 预警下发报文
+    ├─ 问题-决策-结果.md      一页速览：要解决什么问题 → 怎么决策 → 代码在哪 → 做到哪一步
     ├─ alert-engine.md       个体化基线算法、预警规则、配置项、验收步骤
     ├─ data-volume.md        数据量估算、小时汇总、15 天窗口、过期清理
     └─ deploy-cloud.md       以后搬云服务器要改什么
