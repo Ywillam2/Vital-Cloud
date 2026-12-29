@@ -161,3 +161,96 @@ MQTT 收到记录 → 解析/校验 → 写入 vital_record → recordStored 信
 - 通知只发 MQTT 主题，还没接短信 / App 推送通道；Broker 断线时这条通知会丢（预警已入库可查）
 - 设备在线状态（LWT `vital/{id}/status`）还没接
 - 按单设备单用户设计，没有账号体系
+
+---
+
+## 9. v0.7 联合判定（`alert.risk.enabled = true`）
+
+> 对应《数学公式.md》§4–§5；离线对照实验与 C++ 回放校验见 `docs/experiment-report.md`、`tools/eval/`。
+> `risk.enabled = false`（或整个 `risk` 段不写）时，仍是 §1–§8 的 v0.4 逐指标阈值判定。
+
+### 9.1 流程
+
+```
+入库记录 → AlertEngine::evaluateRisk
+  ① 静息门控：activity 为 walk / walking / run / running / move / moving / active / exercise → 本条不判定
+     （基线那边也已把这些活动段样本排除）
+  ② 每个指标取基线（内存里没有 → 用人群先验兜底构造），算单侧方向 Z：
+       SpO2             Z = max(0, (中心 − x) / spread)   只看"低"
+       HR / Resp / Temp Z = max(0, (x − 中心) / spread)   只看"高"
+     spread = 基线波动度（1.4826×MAD，带 minSpread 下限）
+  ③ 波动度放大比 V_k（BaselineService 算好放 device_baseline.vol_ratio）：
+       每小时 σ_h = max(该小时样本标准差, sigmaMin)
+       σ_short = sqrt(mean(σ_h²，最近 vShortHours 小时))；σ_long 同理（vLongHours 小时）
+       V_k = σ_short / σ_long；样本不足（短窗 <6 小时 / 长窗 <48 小时）→ V_k = 1（中性）
+  ④ 三个条件：
+       ① 单指标严重越界：Z > kSingle，或绝对红线（SpO2 < spo2Red、Temp ≥ tempRed）
+       ② 多参数联合：R_k = Σ w_p·Z_p + η·Σ w_p·max(0, V_p − 1) > kJoint        （useJoint）
+       ③ 波动度失稳：核心指标（SpO2、HR）V_k > gammaV 且 Z > kMild            （useVolatility）
+       A_k = ① 或 ② 或 ③
+  ⑤ L-of-Q 门控：最近 gateQ 个有效样本里，A_k=1 的个数 ≥ gateL 才报警
+       （gateL = gateQ = 3 时等价于"连续 3 次异常"）
+  ⑥ 分级：3 = 现有危急值区间（只取坏方向：SpO2 ≤ critical.low，其余 ≥ critical.high）
+           2 = 绝对红线 / 单指标越界 ≥ 1 个波动度（Z ≥ kSingle + 1）/ 联合命中
+           1 = 其余（只由条件③触发的级别是 1）
+  ⑦ 冷却：设备级 —— cooldownSec 内且级别没升 → 不重复报（旧版是"同指标、同方向"）
+  ⑧ 落库 + 通知：metric = 触发时 Z 最大的指标，alert_type = {metric}_{low|high}，
+       新列 trigger_rule（single / joint / volatility，同时命中用 + 连接）、
+            risk_score（R_k）、z_score（主指标 Z）、vol_ratio（主指标 V_k）
+```
+
+### 9.2 配置（`config.json` 的 `alert.risk` 段）
+
+```json
+"risk": {
+  "enabled": true,
+  "restGate": true,
+  "useVolatility": true,
+  "useJoint": true,
+  "kSingle": 3.0,
+  "kJoint": 2.0,
+  "kMild": 1.0,
+  "gammaV": 1.5,
+  "eta": 0.5,
+  "weights": { "spo2": 0.45, "hr": 0.25, "resp": 0.15, "temp": 0.15 },
+  "vShortHours": 12,
+  "vLongHours": 168,
+  "sigmaMin": { "spo2": 0.5, "hr": 2.0, "resp": 1.0, "temp": 0.1 },
+  "spo2Red": 88.0,
+  "tempRed": 38.5,
+  "gateL": 3,
+  "gateQ": 3
+}
+```
+
+- 默认值 = 离线对照里的 `R1+G+D+V+R`（全量）那一档；把 `useVolatility` / `useJoint` / `restGate` 关掉就得到各消融变体。
+- 想退回 v0.4 逐指标判定：`"enabled": false`，其余字段随便留。
+- 改完重启 `vital-cloud`，启动日志会打印 `预警引擎已启用（v0.7 联合判定）：… kSingle=… kJoint=… gammaV=… L-of-Q=3/3 …`。
+
+### 9.3 数据库
+
+- 跑一次 `sql/upgrade_v0.7.sql`（可重复执行）：
+  - `device_baseline` 加 `vol_short` / `vol_long` / `vol_ratio`；
+  - `alert_event` 加 `trigger_rule` / `risk_score` / `z_score` / `vol_ratio`（旧版逐指标判定写的事件这四列是 NULL）。
+- `GET /api/baseline` 多返回 `volShort` / `volLong` / `volRatio`；`GET /api/alerts` 多返回 `triggerRule` / `riskScore` / `zScore` / `volRatio`。
+- 网页看板预警页会在每条预警的元信息里显示 `规则 … · R=…`。
+
+### 9.4 验收
+
+1. `mysql -u root -p < sql\upgrade_v0.7.sql`，重启 `vital-cloud`，日志出现 `预警引擎已启用（v0.7 联合判定）…`；
+2. 喂正常数据（建议 1 秒间隔跑 2~3 分钟，让基线建立、`/api/baseline` 出现 `personalized=true` 与 `volRatio`）；
+3. 跑 `vital-sim.exe --device device001 --interval 1 --scenario exacerbation --count 160`；
+4. 日志出现形如 `[预警] 设备=device001 类型=spo2_low 规则=single+joint 级别=2（警告） 血氧饱和度 90% 低于阈值 94% …：单指标超限 Z=…；多参数联合 R=…；Z[血氧 … / 心率 … / …]；连续 3 次有效采样中 3 次异常`；
+5. `curl.exe "http://127.0.0.1:8080/api/alerts?device=device001&limit=5"` 能看到 `triggerRule` / `riskScore` / `zScore` / `volRatio`。
+
+> 与离线镜像是否一致：用 `tools/eval/cpp_replay/` 把同一份仿真队列喂给**真实 C++ 引擎**（stub 掉数据库），
+> 结果与 Python 离线完全一致（见 `tools/eval/results/cpp_vs_python.md`）。
+
+### 9.5 已知限制
+
+- V_k 是"先按小时算标准差、再对短/长窗的每小时方差求均值后开方"，不是原文的"原始样本 MAD 短/长窗之比"——
+  1% 整数分辨率下 MAD 会在 0.5/1.0 之间跳变（见 `docs/experiment-report.md` §7）。
+- `risk.enabled + restGate` 时基线不再读 `vital_hourly`（那张表混有活动段样本），改为每次刷新取静息原始样本在内存里按小时重算；
+  设备多、采样密时注意查询开销（单次最多 200000 条/指标）。
+- 基线仍可能被恶化期数据拉偏（EWMA 15 天窗口），"基线冻结/PEB 抗差"留待后续。
+- L-of-Q 窗口、设备级冷却记忆都在内存里，重启清零；`alert_event` 的 metric/alert_type 仍用"主指标"命名，看 `trigger_rule` 区分规则。

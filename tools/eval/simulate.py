@@ -243,11 +243,43 @@ def generate_cohort(n_patients: int = 24, days: int = 21, seed: int = 2026,
     return patients
 
 
+def export_csv(cohort, path: str):
+    """把队列导出成 CSV（给 C++ 回放 harness 用）：只导有值的样本，缺失行跳过。
+
+    列：patient, ts(秒，仿真起点=0), spo2, hr, resp, temp, activity
+    """
+    import csv
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["patient", "ts", "spo2", "hr", "resp", "temp", "activity"])
+        for p in cohort:
+            for i in range(p.n):
+                if not np.isfinite(p.values["spo2"][i]):
+                    continue          # 缺失 = 数据库里没有这一行
+                def cell(m):
+                    v = float(p.values[m][i])
+                    return f"{v:.1f}" if m == "temp" else str(int(round(v)))
+                w.writerow([p.pid, int(p.ts[i]), cell("spo2"), cell("hr"), cell("resp"), cell("temp"),
+                            "walk" if p.walk[i] else "still"])
+
+
 if __name__ == "__main__":
-    # 小自检：生成一份队列并打印规模
-    cohort = generate_cohort()
+    import argparse
+
+    ap = argparse.ArgumentParser(description="虚拟患者队列仿真 / 导出 CSV")
+    ap.add_argument("--patients", type=int, default=24)
+    ap.add_argument("--days", type=int, default=21)
+    ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--export", default="", help="导出 CSV 的路径（给 C++ 回放 harness 用）")
+    args = ap.parse_args()
+
+    cohort = generate_cohort(n_patients=args.patients, days=args.days, seed=args.seed)
     n_ep = sum(len(p.episodes) for p in cohort)
-    print(f"patients={len(cohort)} days=21 samples/patient={cohort[0].n} episodes={n_ep}")
+    print(f"patients={len(cohort)} days={args.days} samples/patient={cohort[0].n} episodes={n_ep}")
+    if args.export:
+        export_csv(cohort, args.export)
+        print("exported ->", args.export)
     for p in cohort[:3]:
         print(p.pid, {k: round(v, 2) for k, v in p.mu.items()},
               [(e.severity, round(e.t_onset, 1), round(e.t_clin - e.t_onset, 1)) for e in p.episodes])

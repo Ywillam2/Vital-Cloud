@@ -40,6 +40,50 @@ struct MetricRange {
     double high = 0.0;
 };
 
+// v0.7 联合判定参数（config.json 的 alert.risk 段，对应《数学公式.md》§4–§5）
+struct RiskConfig {
+    bool enabled = false;        // true = 联合判定（单侧方向 Z + V_k + R_k + L-of-Q）；false = 旧版逐指标阈值判定
+    bool restGate = true;        // true = activity 为活动段（walk 等）的样本不参与判定
+    bool useVolatility = true;   // 条件③ + R_k 里的 V_k 项（需 risk.enabled）
+    bool useJoint = true;        // 条件② R_k > kJoint
+    double kSingle = 3.0;        // 条件① 单指标 Z > kSingle（或绝对红线）
+    double kJoint = 2.0;         // 条件② R_k > kJoint
+    double kMild = 1.0;          // 条件③ 要求 Z > kMild
+    double gammaV = 1.5;         // 条件③ V_k > gammaV
+    double eta = 0.5;            // R_k 里波动失稳项权重 η
+    double weightSpo2 = 0.45;    // R_k 权重（建议合计 = 1）
+    double weightHr = 0.25;
+    double weightResp = 0.15;
+    double weightTemp = 0.15;
+    int vShortHours = 12;        // V_k 短窗（小时）
+    int vLongHours = 168;        // V_k 长窗（小时，7 天）
+    double sigmaMinSpo2 = 0.5;   // V_k 里每小时标准差的下限（防除零/过度敏感）
+    double sigmaMinHr = 2.0;
+    double sigmaMinResp = 1.0;
+    double sigmaMinTemp = 0.1;
+    double spo2Red = 88.0;       // 绝对红线：静息 SpO2 < 88%
+    double tempRed = 38.5;       // 绝对红线：Temp ≥ 38.5℃
+    int gateL = 3;               // L-of-Q 门控：最近 gateQ 个有效样本里 ≥ gateL 个异常才报警
+    int gateQ = 3;               // （gateL == gateQ == persistCount 时等价于"连续 N 次"）
+
+    double weightFor(const QString &metric) const
+    {
+        if (metric == QLatin1String("spo2")) return weightSpo2;
+        if (metric == QLatin1String("hr"))   return weightHr;
+        if (metric == QLatin1String("resp")) return weightResp;
+        if (metric == QLatin1String("temp")) return weightTemp;
+        return 0.0;
+    }
+    double sigmaMinFor(const QString &metric) const
+    {
+        if (metric == QLatin1String("spo2")) return sigmaMinSpo2;
+        if (metric == QLatin1String("hr"))   return sigmaMinHr;
+        if (metric == QLatin1String("resp")) return sigmaMinResp;
+        if (metric == QLatin1String("temp")) return sigmaMinTemp;
+        return 0.0;
+    }
+};
+
 // 预警引擎配置（config.json 的 "alert" 段）
 struct AlertConfig {
     bool enabled = true;
@@ -73,6 +117,9 @@ struct AlertConfig {
     int persistCount = 3;           // 连续多少次越界才真正预警（防单次伪迹误报）
     int cooldownSec = 300;          // 同一设备同一指标的预警冷却期（期间不重复报警，级别升高除外）
     QString notifyTopic = QStringLiteral("alert/{deviceId}/notify");   // 预警下发主题模板
+
+    // —— v0.7 联合判定（alert.risk 段）——
+    RiskConfig risk;
 
     double minSpreadFor(const QString &metric) const
     {

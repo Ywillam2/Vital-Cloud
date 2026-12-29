@@ -85,6 +85,11 @@ public:
     // 取某设备某指标最近 maxSamples 条非空样本（时间正序），并给出最早/最晚 ts
     bool queryMetricSamples(const QString &deviceId, const QString &metric, qint64 fromTs, int maxSamples,
                             QVector<double> &values, qint64 &minTs, qint64 &maxTs, QString *error);
+    // v0.7：取 [fromTs, toTs) 内某指标带时间戳的原始样本（时间正序，最多取最新 maxSamples 条）。
+    // restOnly=true 时排除活动段（activity 为 walk / running / moving / active / exercise 等）
+    bool queryMetricSamplesWithTs(const QString &deviceId, const QString &metric, qint64 fromTs, qint64 toTs,
+                                  int maxSamples, bool restOnly, QVector<qint64> &stamps,
+                                  QVector<double> &values, QString *error);
     // 写入/更新一条基线（device_baseline 表）
     bool upsertBaseline(const Baseline &baseline, QString *error);
     // 基线列表：[{deviceId, metric, sampleCount, center, spread, lowLimit, highLimit, personalized, ...}]

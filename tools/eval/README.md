@@ -25,13 +25,28 @@ python run_eval.py --patients 40 --days 28 --seed 7 --out results_seed7
 | `sweep_LQ.md` | L-of-Q 持续门控扫描 |
 | `episodes.csv` | 每个 episode 的真值时间（小时） |
 
-## 三个文件
+## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `simulate.py` | 虚拟患者队列仿真：人群先验 → 个体基线、测量噪声、活动段伪迹、单点离群、缺失、急性加重（前驱期→爬坡→平台→恢复）+ 真值标签 |
+| `simulate.py` | 虚拟患者队列仿真：人群先验 → 个体基线、测量噪声、活动段伪迹、单点离群、缺失、急性加重（前驱期→爬坡→平台→恢复）+ 真值标签；`--export cohort.csv` 导出给 C++ 回放 |
 | `algorithms.py` | 判定规则：`RuleConfig`（默认值 = `backend/config.json` 的 alert 段 + 文档 §4–§5 新参数）、基线/波动度计算、各变体告警、报警时段聚类 |
 | `run_eval.py` | 跑主对照表 + 参数扫描，算指标、写 markdown/CSV |
+| `cpp_replay/` | **C++ 引擎回放 harness**：用真实 `BaselineService::computeBaseline / computeVolatility` + `AlertEngine`（v0.7，`risk.enabled=true`）回放同一份 `cohort.csv`，`DatabaseManager` 用 stub 收集事件（不连 MySQL/MQTT） |
+| `compare_cpp.py` | 把 C++ 回放的 `cpp_alerts.tsv` 与 Python 离线镜像（`R1+G+D+V+R`）逐项对照，写 `results/cpp_vs_python.md` |
+
+## C++ 引擎回放（v0.7 校验，对应 `docs/experiment-report.md` §9）
+
+```
+python simulate.py --export cohort.csv                  # 24 人 × 21 天，约 23 MB
+# 编译 cpp_replay（见 cpp_replay/CMakeLists.txt，需要 Qt6 Core + Sql）
+vital-replay --cohort cohort.csv --config ../../../backend/config.example.json --out cpp_alerts.tsv
+python compare_cpp.py --tsv cpp_alerts.tsv              # → results/cpp_vs_python.md
+```
+
+- 回放是"引擎级"的：同一份 C++ 判定代码 + 小时级重算基线；**不是** MQTT→MySQL→HTTP 的端到端在线跑（那个在 Windows 本机按 README 的 v0.7 验收步骤做）。
+- `compare_cpp.py` 默认参数（24 人 / 21 天 / seed 2026）要和导出 `cohort.csv` 时一致。
+- 2026-12-29 的回放结果：检出率 / 提前量 / 误报与 Python 镜像逐项一致（100% / +10.6 h / 0.23 时段·人天，误报 67 对 67）。
 
 ## 变体名（`run_eval.py` 的 `VARIANTS`）
 

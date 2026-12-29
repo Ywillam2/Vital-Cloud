@@ -16,4 +16,9 @@ struct Baseline {
     qint64 windowStartTs = 0;
     qint64 windowEndTs = 0;
     bool valid = false;      // 内存缓存里是否有这一条（false 时预警引擎用人群通用阈值兜底）
+
+    // —— v0.7 波动度（V_k，给联合判定用；risk.enabled=false 时不计算，保持 1.0）——
+    double volShort = 1.0;   // 短窗（vShortHours）每小时标准差的均方根
+    double volLong = 1.0;    // 长窗（vLongHours）每小时标准差的均方根
+    double volRatio = 1.0;   // V_k = volShort / volLong（不足样本时为 1，中性）
 };

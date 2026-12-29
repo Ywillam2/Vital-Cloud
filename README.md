@@ -1,7 +1,7 @@
 # vital-cloud · 便携式多生理参数监测仪 云端服务平台
 
 > 毕业设计《面向慢性病患者的便携式多生理参数监测仪与云端预警平台》——云端部分
-> 当前进度：**v0.6 · 照护端网页看板**——个体化基线（EWMA 中心 + MAD 波动度 + 冷启动加权）+ 预警引擎（连续确认 / 分级 / 冷却 / MQTT 通知）+ 小时/日级汇总 + 过期清理 + 设备在线状态（LWT）+ 拒收统计 + CSV 导出 + `web/` 五页看板
+> 当前进度：**v0.7 · 联合判定（单侧方向 Z + V_k + R_k + L-of-Q）**——v0.6 的个体化基线 / 预警引擎 / 网页看板继续保留；`alert.risk.enabled=true` 时走《数学公式.md》§4–§5 的联合判定（`docs/alert-engine.md` §9），并有离线仿真对照 + C++ 引擎回放校验（`tools/eval/`）
 >
 > 先看这一页：**[docs/问题-决策-结果.md](docs/问题-决策-结果.md)** —— 每个问题怎么决策的、代码在哪、现在做到哪一步
 
@@ -26,6 +26,7 @@
 - `vital-cloud`：订阅 MQTT → 解析校验 → 写 MySQL；不合格的报文进 `vital_reject` 留底
 - **个体化基线 + 预警引擎**（v0.2 起，v0.4 升级为 EWMA）：每 30 秒按近 `windowHours`（默认 360 小时 = 15 天，优先用小时汇总桶）的数据算一次「EWMA 中心 ± kSigma×波动度」的个人阈值（波动度 = 1.4826×MAD，冷启动期与人群先验加权混合），逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
 - **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
+- **v0.7 联合判定**（`alert.risk.enabled=true`）：静息门控 → 方向感知单侧 Z（SpO2 只看低侧，其余只看高侧）→ 多参数联合 R_k → 波动度失稳 V_k → L-of-Q 门控；`alert_event` 新增 `trigger_rule` / `risk_score` / `z_score` / `vol_ratio`，`/api/alerts` 与看板预警页同步显示
 - **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列，对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（首版：固定阈值+门控检出 79.2%，个体化+门控+方向感知 检出 100%、误报 4.60 → 0.23 时段/人天）
 - 14 个 HTTP 接口（12 个 GET 查询 + 2 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
@@ -60,6 +61,7 @@ vital-cloud/
 │   ├─ upgrade_v0.3.sql      v0.2 → v0.3 升级脚本（建 vital_hourly 并从已有数据回填）
 │   ├─ upgrade_v0.4.sql      v0.3 → v0.4 升级脚本（建 vital_daily 并按本地日期回填）
 │   ├─ upgrade_v0.5.sql      v0.4 → v0.5 升级脚本（device 表加 online / status_updated_at）
+│   ├─ upgrade_v0.7.sql      v0.6 → v0.7 升级脚本（device_baseline 加 vol_*；alert_event 加 trigger_rule / risk_score / z_score / vol_ratio）
 │   └─ create_user.sql       建专用数据库账号 vital
 ├─ broker/
 │   ├─ mosquitto.auth.conf   Mosquitto 开启账号鉴权的配置
@@ -67,7 +69,7 @@ vital-cloud/
 ├─ firmware/                ★ 设备端固件（ESP32-S3 · Arduino 工程，见 firmware/esp32s3_vital/README.md）
 │   └─ esp32s3_vital/           WiFi 接入 + SNTP 对时 + 本地清洗 + 断网缓存补发 + MQTT 上报(QoS1) + LWT 在线状态
 ├─ web/                      ★ 照护端网页看板（零依赖，双击 web/index.html 打开；见 web/README.md）
-├─ tools/eval/               ★ 判定规则离线对照实验（Python + numpy，带真值标签的仿真队列；见 tools/eval/README.md）
+├─ tools/eval/               ★ 判定规则离线对照实验（Python + numpy，带真值标签的仿真队列；cpp_replay/ 用真实 C++ 引擎回放同一队列；见 tools/eval/README.md）
 └─ docs/
     ├─ protocol.md           MQTT 主题 / 报文格式 / 校验规则 / 表结构 / 预警下发报文
     ├─ 问题-决策-结果.md      一页速览：要解决什么问题 → 怎么决策 → 代码在哪 → 做到哪一步
@@ -118,16 +120,17 @@ mysql -u root -p < sql\create_user.sql
 - 提示 `'mysql' 不是内部或外部命令` → 用完整路径：`"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe" -u root -p < sql\schema.sql`
 - 或者打开开始菜单的 **MySQL 8.0 Command Line Client**，输入 root 密码后执行 `source E:/你的路径/vital-cloud/sql/schema.sql`（`source` 后面的路径用正斜杠）
 
-> **从 v0.1 升级上来的数据库（你属于这种）**：多跑四条升级脚本：
+> **从旧版本升级上来的数据库（你属于这种）**：多跑五条升级脚本：
 > ```
 > mysql -u root -p < sql\upgrade_v0.2.sql
 > mysql -u root -p < sql\upgrade_v0.3.sql
 > mysql -u root -p < sql\upgrade_v0.4.sql
 > mysql -u root -p < sql\upgrade_v0.5.sql
+> mysql -u root -p < sql\upgrade_v0.7.sql
 > ```
 > v0.2 会新建 `device_baseline` 表并把 v0.1 那张一直为空的 `alert_event` 按新结构重建；
 > v0.3 会新建 `vital_hourly` 小时汇总表并把已有 `vital_record` 按整点回填；v0.4 新建 `vital_daily` 日级汇总表并按本地日期回填；
-> v0.5 给 `device` 表加 `online`、`status_updated_at` 两列（设备在线状态）。
+> v0.5 给 `device` 表加 `online`、`status_updated_at` 两列（设备在线状态）；v0.7 给 `device_baseline` 加 `vol_short/vol_long/vol_ratio`、给 `alert_event` 加 `trigger_rule/risk_score/z_score/vol_ratio`（联合判定）。
 > 已有的 `vital_record` 原始数据都不动。不跑的话，`vital-cloud` 启动时会报“缺少数据表”或“Unknown column”。脚本都可重复执行。
 
 ### 第 3 步：确认 MySQL Connector/ODBC 在不在
@@ -441,9 +444,10 @@ mysql -u root -p < sql\upgrade_v0.2.sql
 mysql -u root -p < sql\upgrade_v0.3.sql
 mysql -u root -p < sql\upgrade_v0.4.sql
 mysql -u root -p < sql\upgrade_v0.5.sql
+mysql -u root -p < sql\upgrade_v0.7.sql
 ```
 
-然后重启 `vital-cloud`。v0.2 建 `device_baseline`、重建一直为空的 `alert_event`；v0.3 建 `vital_hourly` 并回填小时汇总；v0.4 建 `vital_daily` 并回填日级汇总；v0.5 给 `device` 表加 `online` / `status_updated_at` 两列。
+然后重启 `vital-cloud`。v0.2 建 `device_baseline`、重建一直为空的 `alert_event`；v0.3 建 `vital_hourly` 并回填小时汇总；v0.4 建 `vital_daily` 并回填日级汇总；v0.5 给 `device` 表加 `online` / `status_updated_at` 两列；v0.7 给 `device_baseline` 加 `vol_short/vol_long/vol_ratio`、给 `alert_event` 加 `trigger_rule/risk_score/z_score/vol_ratio`。
 
 **直接双击 exe 提示找不到 Qt6Core.dll / Qt6Mqtt.dll 等**
 正常。Qt Creator 里运行自动带 PATH；cmd 里跑请先 `set PATH=C:\Qt\6.10.0\mingw_64\bin;%PATH%`，或在 bin 目录跑一次 `windeployqt vital-cloud.exe`。
@@ -506,6 +510,7 @@ mosquitto.exe -c mosquitto.auth.conf -v
 > v0.4 已完成（对齐开题报告）：EWMA 基线中心 + MAD 波动度、冷启动“人群先验↔个人基线”加权迁移、日级汇总 `vital_daily` + `/api/vital/daily`
 > v0.5 已完成（基础功能）：设备在线状态（LWT 状态主题 `vital/+/status`）、拒收查询与统计、设备备注名、CSV 导出
 > v0.6 已完成（照护端看板）：`web/` 零依赖网页看板（总览 / 趋势 / 预警 / 数据质量 / 设备），原生 JS + 自绘 SVG 图表
+> v0.7 已完成（联合判定）：单侧方向 Z + V_k + R_k + L-of-Q 写进 `AlertEngine`（`alert.risk.enabled=true`）；离线仿真对照 + C++ 引擎回放见 `docs/experiment-report.md`、`tools/eval/`
 
 1. **看板**：Qt 桌面端 / 网页 / Android 任选，统一调第 5 节的接口（Qt 用 `QNetworkAccessManager`，网页用 `fetch`，Android 也一样）。看板要画的：实时曲线（`/api/vital/history`）、个人基线与阈值带（`/api/baseline`）、预警列表与确认按钮（`/api/alerts` + `POST /api/alerts/ack`）
 2. **设备在线状态**：设备用 MQTT 遗嘱消息（LWT）发 `vital/{deviceId}/status`，后端订阅后更新 `device` 表 / 新增 online 字段（`/api/devices` 的 online 就能从“看最后活跃时间”升级成真正的在线状态）

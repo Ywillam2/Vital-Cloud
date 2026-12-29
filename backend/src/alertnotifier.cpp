@@ -36,6 +36,12 @@ void AlertNotifier::onAlertRaised(const AlertEvent &event)
     payload.insert(QStringLiteral("personalized"), event.personalized);
     payload.insert(QStringLiteral("consecutiveCount"), event.consecutiveCount);
     payload.insert(QStringLiteral("message"), event.message);
+    if (!event.triggerRule.isEmpty()) {   // v0.7 联合判定才有这几个字段
+        payload.insert(QStringLiteral("triggerRule"), event.triggerRule);
+        payload.insert(QStringLiteral("riskScore"), event.riskScore);
+        payload.insert(QStringLiteral("zScore"), event.zScore);
+        payload.insert(QStringLiteral("volRatio"), event.volRatio);
+    }
 
     const QString topic = topicFor(event.deviceId);
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);

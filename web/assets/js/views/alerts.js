@@ -40,7 +40,7 @@
       if (!list.length) {
         cards = '<div class="card empty-card"><p class="quiet">' +
           (state.status === 'unack' ? '没有未确认的预警。' : '还没有预警记录。') +
-          '</p><p class="quiet quiet--sm">预警由云端预警引擎写入：连续 3 次越过个体动态阈值才触发，并带冷却期。</p></div>';
+          '</p><p class="quiet quiet--sm">预警由云端预警引擎写入：越过个体动态阈值并满足连续确认（v0.7 起为联合判定 Z / R / V + L-of-Q）才触发，并带冷却期。</p></div>';
       } else {
         cards = list.map(function (a) {
           var m = VC.METRICS[a.metric] || { unit: '' };
@@ -63,6 +63,8 @@
                   VC.fmt.metricWithUnit(a.metric, a.value) + ' · 阈值 ' +
                   VC.fmt.metricWithUnit(a.metric, a.threshold) + ' · 连续 ' + a.consecutiveCount +
                   ' 次 · ' + tag + baseTxt +
+                  (a.triggerRule ? ' · 规则 ' + VC.fmt.esc(a.triggerRule) +
+                    (a.riskScore !== null && a.riskScore !== undefined ? ' · R=' + a.riskScore : '') : '') +
                 '</p>' +
               '</div>' +
               '<div class="alert-act">' +

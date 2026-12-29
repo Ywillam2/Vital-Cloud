@@ -641,6 +641,66 @@ bool DatabaseManager::queryMetricSamples(const QString &deviceId, const QString 
     return true;
 }
 
+bool DatabaseManager::queryMetricSamplesWithTs(const QString &deviceId, const QString &metric, qint64 fromTs,
+                                               qint64 toTs, int maxSamples, bool restOnly,
+                                               QVector<qint64> &stamps, QVector<double> &values, QString *error)
+{
+    stamps.clear();
+    values.clear();
+
+    static const QStringList allowed = {
+        QStringLiteral("hr"), QStringLiteral("spo2"), QStringLiteral("resp"), QStringLiteral("temp"),
+    };
+    if (!allowed.contains(metric)) {
+        if (error)
+            *error = QStringLiteral("未知指标：%1").arg(metric);
+        return false;
+    }
+
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QString sql = QStringLiteral("SELECT ts, %1 FROM vital_record "
+                                 "WHERE device_id = ? AND ts >= ? AND ts < ? AND %1 IS NOT NULL").arg(metric);
+    if (restOnly) {
+        sql += QStringLiteral(" AND (activity IS NULL OR LOWER(TRIM(activity)) NOT IN "
+                              "('walk','walking','run','running','move','moving','active','exercise'))");
+    }
+    sql += QStringLiteral(" ORDER BY ts DESC LIMIT ?");
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(sql)) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(fromTs);
+    q.addBindValue(toTs);
+    q.addBindValue(maxSamples);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+
+    QVector<qint64> tsDesc;
+    QVector<double> valDesc;
+    while (q.next()) {
+        tsDesc.append(q.value(0).toLongLong());
+        valDesc.append(q.value(1).toDouble());
+    }
+    stamps.reserve(tsDesc.size());
+    values.reserve(valDesc.size());
+    for (qsizetype i = tsDesc.size() - 1; i >= 0; --i) {   // 倒序 → 时间正序
+        stamps.append(tsDesc.at(i));
+        values.append(valDesc.at(i));
+    }
+    return true;
+}
+
 bool DatabaseManager::upsertBaseline(const Baseline &baseline, QString *error)
 {
     QString openError;
@@ -660,11 +720,12 @@ bool DatabaseManager::upsertBaseline(const Baseline &baseline, QString *error)
     if (!q.prepare(QStringLiteral(
             "INSERT INTO device_baseline "
             "(device_id, metric, sample_count, center, spread, low_limit, high_limit, personalized, "
-            " window_start_ts, window_end_ts, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3)) "
+            " window_start_ts, window_end_ts, vol_short, vol_long, vol_ratio, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3)) "
             "ON DUPLICATE KEY UPDATE "
             "sample_count = ?, center = ?, spread = ?, low_limit = ?, high_limit = ?, "
-            "personalized = ?, window_start_ts = ?, window_end_ts = ?, updated_at = NOW(3)"))) {
+            "personalized = ?, window_start_ts = ?, window_end_ts = ?, "
+            "vol_short = ?, vol_long = ?, vol_ratio = ?, updated_at = NOW(3)"))) {
         processError(q.lastError(), error);
         return false;
     }
@@ -678,6 +739,9 @@ bool DatabaseManager::upsertBaseline(const Baseline &baseline, QString *error)
     q.addBindValue(personalized);
     q.addBindValue(windowStart);
     q.addBindValue(windowEnd);
+    q.addBindValue(baseline.volShort);
+    q.addBindValue(baseline.volLong);
+    q.addBindValue(baseline.volRatio);
     // ON DUPLICATE KEY UPDATE 部分
     q.addBindValue(baseline.sampleCount);
     q.addBindValue(center);
@@ -687,6 +751,9 @@ bool DatabaseManager::upsertBaseline(const Baseline &baseline, QString *error)
     q.addBindValue(personalized);
     q.addBindValue(windowStart);
     q.addBindValue(windowEnd);
+    q.addBindValue(baseline.volShort);
+    q.addBindValue(baseline.volLong);
+    q.addBindValue(baseline.volRatio);
 
     if (!q.exec()) {
         processError(q.lastError(), error);
@@ -707,7 +774,8 @@ bool DatabaseManager::queryBaselines(const QString &deviceId, QJsonArray &rows, 
 
     const QString selectSql = QStringLiteral(
         "SELECT device_id, metric, sample_count, center, spread, low_limit, high_limit, personalized, "
-        "window_start_ts, window_end_ts, CAST(UNIX_TIMESTAMP(updated_at) AS SIGNED) AS updated_at "
+        "window_start_ts, window_end_ts, vol_short, vol_long, vol_ratio, "
+        "CAST(UNIX_TIMESTAMP(updated_at) AS SIGNED) AS updated_at "
         "FROM device_baseline ");
 
     QSqlQuery q(m_db);
@@ -744,6 +812,9 @@ bool DatabaseManager::queryBaselines(const QString &deviceId, QJsonArray &rows, 
         o.insert(QStringLiteral("personalized"), q.value(QStringLiteral("personalized")).toInt() == 1);
         o.insert(QStringLiteral("windowStartTs"), nullableLongLong(q.value(QStringLiteral("window_start_ts"))));
         o.insert(QStringLiteral("windowEndTs"), nullableLongLong(q.value(QStringLiteral("window_end_ts"))));
+        o.insert(QStringLiteral("volShort"), doubleJson(q.value(QStringLiteral("vol_short"))));
+        o.insert(QStringLiteral("volLong"), doubleJson(q.value(QStringLiteral("vol_long"))));
+        o.insert(QStringLiteral("volRatio"), doubleJson(q.value(QStringLiteral("vol_ratio"))));
         o.insert(QStringLiteral("updatedAt"), q.value(QStringLiteral("updated_at")).toLongLong());
         rows.append(o);
     }
@@ -767,11 +838,13 @@ bool DatabaseManager::insertAlert(const AlertEvent &event, qint64 *idOut, QStrin
     if (!q.prepare(QStringLiteral(
             "INSERT INTO alert_event "
             "(device_id, ts, alert_type, metric, direction, level, value, threshold, "
-            " baseline_center, baseline_spread, personalized, consecutive_count, message) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))) {
+            " baseline_center, baseline_spread, personalized, consecutive_count, message, "
+            " trigger_rule, risk_score, z_score, vol_ratio) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))) {
         processError(q.lastError(), error);
         return false;
     }
+    const bool hasRule = !event.triggerRule.isEmpty();   // 旧版逐指标路径：新列写 NULL
     q.addBindValue(event.deviceId);
     q.addBindValue(event.ts);
     q.addBindValue(event.alertType);
@@ -785,6 +858,10 @@ bool DatabaseManager::insertAlert(const AlertEvent &event, qint64 *idOut, QStrin
     q.addBindValue(event.personalized ? 1 : 0);
     q.addBindValue(event.consecutiveCount);
     q.addBindValue(event.message.left(255));
+    q.addBindValue(hasRule ? QVariant(event.triggerRule.left(24)) : QVariant());
+    q.addBindValue(hasRule ? QVariant(event.riskScore) : QVariant());
+    q.addBindValue(hasRule ? QVariant(event.zScore) : QVariant());
+    q.addBindValue(hasRule ? QVariant(event.volRatio) : QVariant());
 
     if (!q.exec()) {
         processError(q.lastError(), error);
@@ -808,6 +885,7 @@ bool DatabaseManager::queryAlerts(const QString &deviceId, int limit, QJsonArray
     const QString selectSql = QStringLiteral(
         "SELECT id, device_id, ts, alert_type, metric, direction, level, value, threshold, "
         "baseline_center, baseline_spread, personalized, consecutive_count, message, acknowledged, "
+        "trigger_rule, risk_score, z_score, vol_ratio, "
         "CAST(UNIX_TIMESTAMP(acknowledged_at) AS SIGNED) AS acknowledged_at, "
         "CAST(UNIX_TIMESTAMP(created_at) AS SIGNED) AS created_at "
         "FROM alert_event ");
@@ -859,6 +937,12 @@ bool DatabaseManager::queryAlerts(const QString &deviceId, int limit, QJsonArray
         o.insert(QStringLiteral("acknowledged"), q.value(QStringLiteral("acknowledged")).toInt() == 1);
         o.insert(QStringLiteral("acknowledgedAt"), nullableLongLong(q.value(QStringLiteral("acknowledged_at"))));
         o.insert(QStringLiteral("createdAt"), q.value(QStringLiteral("created_at")).toLongLong());
+        o.insert(QStringLiteral("triggerRule"), q.value(QStringLiteral("trigger_rule")).isNull()
+                                                   ? QJsonValue(QJsonValue::Null)
+                                                   : QJsonValue(q.value(QStringLiteral("trigger_rule")).toString()));
+        o.insert(QStringLiteral("riskScore"), doubleJson(q.value(QStringLiteral("risk_score"))));
+        o.insert(QStringLiteral("zScore"), doubleJson(q.value(QStringLiteral("z_score"))));
+        o.insert(QStringLiteral("volRatio"), doubleJson(q.value(QStringLiteral("vol_ratio"))));
         rows.append(o);
     }
     return true;

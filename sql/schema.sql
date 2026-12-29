@@ -97,6 +97,9 @@ CREATE TABLE IF NOT EXISTS device_baseline (
   personalized   TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '1=样本已足够，启用个体化阈值；0=基线建立中',
   window_start_ts BIGINT      NULL     COMMENT '参与计算的样本最早 ts',
   window_end_ts   BIGINT      NULL     COMMENT '参与计算的样本最晚 ts',
+  vol_short      DOUBLE      NULL     COMMENT 'v0.7 V_k 短窗波动度（最近 vShortHours 小时每小时标准差的均方根）',
+  vol_long       DOUBLE      NULL     COMMENT 'v0.7 V_k 长窗波动度（vLongHours 小时）',
+  vol_ratio      DOUBLE      NULL     DEFAULT 1 COMMENT 'v0.7 波动度放大比 V_k = vol_short / vol_long（1=中性/样本不足）',
   updated_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (device_id, metric)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个体化动态基线（定时分析产出）';
@@ -117,6 +120,10 @@ CREATE TABLE IF NOT EXISTS alert_event (
   personalized      TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '1=按个人动态阈值判定 0=按人群通用阈值判定',
   consecutive_count INT             NOT NULL DEFAULT 1 COMMENT '连续越界次数',
   message           VARCHAR(255)    NULL     COMMENT '可读的预警解释',
+  trigger_rule      VARCHAR(24)     NULL     COMMENT 'v0.7 触发规则：single / joint / volatility（同时命中用 + 连接）；NULL=旧版逐指标判定',
+  risk_score        DOUBLE          NULL     COMMENT 'v0.7 多参数联合风险 R_k',
+  z_score           DOUBLE          NULL     COMMENT 'v0.7 主指标（触发时 Z 最大）的单侧 Z',
+  vol_ratio         DOUBLE          NULL     COMMENT 'v0.7 主指标的波动度放大比 V_k',
   acknowledged      TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '是否已被用户确认',
   acknowledged_at   DATETIME(3)     NULL     COMMENT '确认时间',
   created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

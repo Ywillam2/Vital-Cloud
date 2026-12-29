@@ -20,6 +20,12 @@ struct AlertEvent {
     QString message;           // 可读的预警解释
     bool acknowledged = false;
     qint64 createdAt = 0;      // 服务端入库时间（Unix 秒）
+
+    // —— v0.7 联合判定（旧版逐指标路径：triggerRule 为空、其余为 0）——
+    QString triggerRule;       // single / joint / volatility（同时命中用 + 连接，如 "single+joint"）
+    double riskScore = 0.0;    // 多参数联合风险 R_k
+    double zScore = 0.0;       // 主指标（触发时 Z 最大的指标）的单侧 Z
+    double volRatio = 0.0;     // 主指标的波动度放大比 V_k
 };
 
 QString metricDisplayName(const QString &metric);   // hr → 心率

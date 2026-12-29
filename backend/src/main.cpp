@@ -77,9 +77,19 @@ int main(int argc, char *argv[])
 
     if (config.alert.enabled) {
         baselines.start();
-        qInfo().noquote() << QStringLiteral("预警引擎已启用：基线每 %1 秒刷新一次，kSigma=%2，连续 %3 次越界报警，冷却 %4 秒")
-                                 .arg(config.alert.analysisIntervalSec).arg(config.alert.kSigma)
-                                 .arg(config.alert.persistCount).arg(config.alert.cooldownSec);
+        if (config.alert.risk.enabled) {
+            const RiskConfig &r = config.alert.risk;
+            qInfo().noquote() << QStringLiteral("预警引擎已启用（v0.7 联合判定）：基线每 %1 秒刷新一次，kSingle=%2，kJoint=%3，gammaV=%4，L-of-Q=%5/%6，静息门控=%7，V_k=%8，联合=%9，冷却 %10 秒")
+                                     .arg(config.alert.analysisIntervalSec).arg(r.kSingle).arg(r.kJoint).arg(r.gammaV)
+                                     .arg(r.gateL).arg(r.gateQ).arg(r.restGate ? QStringLiteral("开") : QStringLiteral("关"))
+                                     .arg(r.useVolatility ? QStringLiteral("开") : QStringLiteral("关"))
+                                     .arg(r.useJoint ? QStringLiteral("开") : QStringLiteral("关"))
+                                     .arg(config.alert.cooldownSec);
+        } else {
+            qInfo().noquote() << QStringLiteral("预警引擎已启用（v0.4 逐指标阈值）：基线每 %1 秒刷新一次，kSigma=%2，连续 %3 次越界报警，冷却 %4 秒")
+                                     .arg(config.alert.analysisIntervalSec).arg(config.alert.kSigma)
+                                     .arg(config.alert.persistCount).arg(config.alert.cooldownSec);
+        }
     } else {
         qInfo().noquote() << QStringLiteral("预警引擎未启用（config.json 的 alert.enabled=false）");
     }

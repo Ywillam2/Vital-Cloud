@@ -162,3 +162,21 @@
 2. 加"更难"的仿真场景：真正亚临床的轻度事件（各指标 Z≈1~2、单指标阈值不触发）、更大噪声、更长确认窗口 → 检验 R_k 的检出增益。
 3. 把 `D`（方向感知单侧 Z）、`V`、`R`、`L-of-Q` 写进 C++（v0.7）→ 用真实后端 + `vital-sim` 的带标签场景复跑，校验离线与在线一致。
 4. 按 §5.2 的扫描结果定一组"择优参数"写进 `config.json`，并把本文档表格更新为最终版。
+
+---
+
+## 9. v0.7：写进 C++ 引擎后的回放校验（2026-12-29）
+
+- **v0.7** 把 `R1+G+D+V+R` 这一套（静息门控、方向感知单侧 Z、V_k、R_k、L-of-Q）写进了真实 C++：`backend/src/alertengine.cpp`（`evaluateRisk`）+ `backend/src/baselineservice.cpp`（`computeVolatility`），配置在 `alert.risk` 段，字段见 `docs/alert-engine.md` §9。
+- **回放方式**：`tools/eval/cpp_replay/` 读 `simulate.py --export` 导出的同一份 `cohort.csv`，逐小时调用真实 `BaselineService::computeBaseline` / `computeVolatility`（结果塞回内存缓存，等价于 `refreshNow`），每条样本包成 `VitalRecord` 送进真实 `AlertEngine`（`risk.enabled=true`）；`DatabaseManager` 用 stub 收集 `insertAlert` 的事件。**不是** MQTT/MySQL 端到端在线跑，但走的是线上同一份 C++ 判定代码。
+- **对照结果**（`tools/eval/results/cpp_vs_python.md`，24 人 × 21 天，seed 2026）：
+
+| 指标 | Python 离线镜像 | C++ 引擎回放 |
+|---|---|---|
+| 检出率（全部 / 轻度 / 中重度） | 100% / 100% / 100% | 100% / 100% / 100% |
+| 平均提前量（h） | +10.6 | +10.6 |
+| 误报时段 / 人天 | 0.23 | 0.23 |
+| 误报时段总数 | 67 | 67 |
+
+  → 逐项一致：Python 镜像没有跑偏，C++ 实现与离线结论对得上。
+- **注意**：这是"引擎级回放"，不是端到端在线（MQTT → MySQL → HTTP）——后者要在 Windows 本机按 `README.md` 的 v0.7 验收步骤跑（`sql/upgrade_v0.7.sql`、重启、`vital-sim`、看 `/api/alerts` 的 `triggerRule` 等字段）。

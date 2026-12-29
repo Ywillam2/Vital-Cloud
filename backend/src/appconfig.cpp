@@ -246,6 +246,49 @@ bool loadAppConfig(const QString &pathHint, AppConfig &out, QString *error)
         return false;
     }
 
+    // ---------- alert.risk（v0.7 联合判定：单侧方向 Z / V_k / R_k / L-of-Q） ----------
+    const QJsonObject risk = alert.value(QStringLiteral("risk")).toObject();
+    {
+        RiskConfig &r = cfg.alert.risk;
+        const QString p = QStringLiteral("alert.risk.");
+        if (!readBool(risk, QStringLiteral("enabled"), r.enabled, p + QStringLiteral("enabled"), error)
+            || !readBool(risk, QStringLiteral("restGate"), r.restGate, p + QStringLiteral("restGate"), error)
+            || !readBool(risk, QStringLiteral("useVolatility"), r.useVolatility, p + QStringLiteral("useVolatility"), error)
+            || !readBool(risk, QStringLiteral("useJoint"), r.useJoint, p + QStringLiteral("useJoint"), error)
+            || !readDouble(risk, QStringLiteral("kSingle"), 0.5, 10.0, r.kSingle, p + QStringLiteral("kSingle"), error)
+            || !readDouble(risk, QStringLiteral("kJoint"), 0.1, 20.0, r.kJoint, p + QStringLiteral("kJoint"), error)
+            || !readDouble(risk, QStringLiteral("kMild"), 0.0, 10.0, r.kMild, p + QStringLiteral("kMild"), error)
+            || !readDouble(risk, QStringLiteral("gammaV"), 0.5, 10.0, r.gammaV, p + QStringLiteral("gammaV"), error)
+            || !readDouble(risk, QStringLiteral("eta"), 0.0, 10.0, r.eta, p + QStringLiteral("eta"), error)
+            || !readInt(risk, QStringLiteral("vShortHours"), 1, 168, r.vShortHours, p + QStringLiteral("vShortHours"), error)
+            || !readInt(risk, QStringLiteral("vLongHours"), 12, 2160, r.vLongHours, p + QStringLiteral("vLongHours"), error)
+            || !readDouble(risk, QStringLiteral("spo2Red"), 50.0, 100.0, r.spo2Red, p + QStringLiteral("spo2Red"), error)
+            || !readDouble(risk, QStringLiteral("tempRed"), 30.0, 45.0, r.tempRed, p + QStringLiteral("tempRed"), error)
+            || !readInt(risk, QStringLiteral("gateL"), 1, 100, r.gateL, p + QStringLiteral("gateL"), error)
+            || !readInt(risk, QStringLiteral("gateQ"), 1, 100, r.gateQ, p + QStringLiteral("gateQ"), error)) {
+            return false;
+        }
+        const QJsonObject weights = risk.value(QStringLiteral("weights")).toObject();
+        if (!readDouble(weights, QStringLiteral("spo2"), 0.0, 10.0, r.weightSpo2, p + QStringLiteral("weights.spo2"), error)
+            || !readDouble(weights, QStringLiteral("hr"), 0.0, 10.0, r.weightHr, p + QStringLiteral("weights.hr"), error)
+            || !readDouble(weights, QStringLiteral("resp"), 0.0, 10.0, r.weightResp, p + QStringLiteral("weights.resp"), error)
+            || !readDouble(weights, QStringLiteral("temp"), 0.0, 10.0, r.weightTemp, p + QStringLiteral("weights.temp"), error)) {
+            return false;
+        }
+        const QJsonObject sigmaMin = risk.value(QStringLiteral("sigmaMin")).toObject();
+        if (!readDouble(sigmaMin, QStringLiteral("spo2"), 0.0, 100.0, r.sigmaMinSpo2, p + QStringLiteral("sigmaMin.spo2"), error)
+            || !readDouble(sigmaMin, QStringLiteral("hr"), 0.0, 100.0, r.sigmaMinHr, p + QStringLiteral("sigmaMin.hr"), error)
+            || !readDouble(sigmaMin, QStringLiteral("resp"), 0.0, 100.0, r.sigmaMinResp, p + QStringLiteral("sigmaMin.resp"), error)
+            || !readDouble(sigmaMin, QStringLiteral("temp"), 0.0, 100.0, r.sigmaMinTemp, p + QStringLiteral("sigmaMin.temp"), error)) {
+            return false;
+        }
+        if (r.gateL > r.gateQ)
+            return fail(QStringLiteral("配置项 alert.risk.gateL（%1）不能大于 gateQ（%2）").arg(r.gateL).arg(r.gateQ));
+        if (r.vShortHours >= r.vLongHours)
+            return fail(QStringLiteral("配置项 alert.risk.vShortHours（%1）必须小于 vLongHours（%2）")
+                            .arg(r.vShortHours).arg(r.vLongHours));
+    }
+
     // ---------- retention（数据清理） ----------
     const QJsonObject retention = root.value(QStringLiteral("retention")).toObject();
     if (!readBool(retention, QStringLiteral("enabled"), cfg.retention.enabled,
