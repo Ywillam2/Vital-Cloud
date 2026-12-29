@@ -9,3 +9,7 @@ CMakeLists.txt.user
 backend/config.json
 # 里面写着 WiFi 密码和电脑/服务器地址，不要提交
 firmware/esp32s3_vital/vital_config.h
+
+# Python 缓存（tools/eval）
+__pycache__/
+*.pyc

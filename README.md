@@ -26,6 +26,7 @@
 - `vital-cloud`：订阅 MQTT → 解析校验 → 写 MySQL；不合格的报文进 `vital_reject` 留底
 - **个体化基线 + 预警引擎**（v0.2 起，v0.4 升级为 EWMA）：每 30 秒按近 `windowHours`（默认 360 小时 = 15 天，优先用小时汇总桶）的数据算一次「EWMA 中心 ± kSigma×波动度」的个人阈值（波动度 = 1.4826×MAD，冷启动期与人群先验加权混合），逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
 - **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
+- **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列，对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（首版：固定阈值+门控检出 79.2%，个体化+门控+方向感知 检出 100%、误报 4.60 → 0.23 时段/人天）
 - 14 个 HTTP 接口（12 个 GET 查询 + 2 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
 
@@ -66,9 +67,11 @@ vital-cloud/
 ├─ firmware/                ★ 设备端固件（ESP32-S3 · Arduino 工程，见 firmware/esp32s3_vital/README.md）
 │   └─ esp32s3_vital/           WiFi 接入 + SNTP 对时 + 本地清洗 + 断网缓存补发 + MQTT 上报(QoS1) + LWT 在线状态
 ├─ web/                      ★ 照护端网页看板（零依赖，双击 web/index.html 打开；见 web/README.md）
+├─ tools/eval/               ★ 判定规则离线对照实验（Python + numpy，带真值标签的仿真队列；见 tools/eval/README.md）
 └─ docs/
     ├─ protocol.md           MQTT 主题 / 报文格式 / 校验规则 / 表结构 / 预警下发报文
     ├─ 问题-决策-结果.md      一页速览：要解决什么问题 → 怎么决策 → 代码在哪 → 做到哪一步
+    ├─ experiment-report.md  判定规则离线对比实验报告（假设 / 口径 / 主对照表 / 参数扫描 / 局限）
     ├─ alert-engine.md       个体化基线算法、预警规则、配置项、验收步骤
     ├─ data-volume.md        数据量估算、小时汇总、15 天窗口、过期清理
     └─ deploy-cloud.md       以后搬云服务器要改什么
