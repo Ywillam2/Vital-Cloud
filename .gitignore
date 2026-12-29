@@ -18,3 +18,7 @@ __pycache__/
 tools/eval/cohort*.csv
 tools/eval/cpp_alerts*.tsv
 tools/eval/results/cohort*.csv
+
+# TOLIFE 日级回放中间产物（用 tools/tolife 的脚本随时重新生成）
+tools/tolife/results/tolifeco_cohort.csv
+tools/tolife/results/tolifeco_alerts.tsv

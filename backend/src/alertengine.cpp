@@ -412,9 +412,18 @@ void AlertEngine::evaluateRisk(const VitalRecord &record)
         const QString relation = direction < 0 ? QStringLiteral("低于") : QStringLiteral("高于");
         const QString centerText = formatMetricValue(pm, ps.center);
         QStringList ruleParts;
-        if (cond1)
-            ruleParts << QStringLiteral("单指标超限 Z=%1>%2")
-                             .arg(ps.z, 0, 'f', 1).arg(risk.kSingle, 0, 'f', 1);
+        if (cond1) {
+            // 条件① 有两种来路：Z > kSingle，或绝对红线（静息 SpO2 < spo2Red / Temp ≥ tempRed）
+            if (redLine && maxSingleZ <= risk.kSingle) {
+                ruleParts << QStringLiteral("绝对红线（静息血氧 <%1% 或 体温 ≥%2℃）")
+                                 .arg(risk.spo2Red, 0, 'f', 0).arg(risk.tempRed, 0, 'f', 1);
+            } else {
+                ruleParts << QStringLiteral("单指标超限 Z=%1>%2")
+                                 .arg(ps.z, 0, 'f', 1).arg(risk.kSingle, 0, 'f', 1);
+            }
+            if (redLine && maxSingleZ > risk.kSingle)
+                ruleParts << QStringLiteral("同时命中绝对红线（静息血氧 <%1%）").arg(risk.spo2Red, 0, 'f', 0);
+        }
         if (cond2)
             ruleParts << QStringLiteral("多参数联合 R=%1>%2")
                              .arg(riskScore, 0, 'f', 2).arg(risk.kJoint, 0, 'f', 1);
