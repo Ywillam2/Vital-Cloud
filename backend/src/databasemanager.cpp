@@ -468,8 +468,12 @@ bool DatabaseManager::queryDevices(int onlineWindowSec, int dataTimeoutSec, QJso
         o.insert(QStringLiteral("hwStateAt"), nullableLongLong(q.value(QStringLiteral("hw_state_at"))));
         const QVariant age = q.value(QStringLiteral("data_age_sec"));
         o.insert(QStringLiteral("dataAgeSec"), nullableLongLong(age));
+        // v0.91 看门狗豁免：设备明确报了“未佩戴（finger_off）”→ 没数据是正常的，不算失联
+        const QVariant hwStateValue = q.value(QStringLiteral("hw_state"));
+        const bool fingerOff =
+            !hwStateValue.isNull() && hwStateValue.toString() == QLatin1String("finger_off");
         o.insert(QStringLiteral("stale"),
-                 !age.isNull() && age.toLongLong() > static_cast<qint64>(dataTimeoutSec));
+                 !fingerOff && !age.isNull() && age.toLongLong() > static_cast<qint64>(dataTimeoutSec));
 
         // v0.9 三档健康状态（健康 / 警告 / 危险）：由该设备“未确认”预警的最高等级派生，
         // 不新造判据——警告和危险本来就是 AlertEngine 用个体基线 + 最近数据判出来的。

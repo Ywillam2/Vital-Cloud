@@ -1,4 +1,4 @@
-# 数据协议（v0.9）
+# 数据协议（v0.91）
 
 这份文档是**设备端固件**和**云端**之间的约定。板子到手写固件时，照这份来；用模拟器 `vital-sim` 也是发同样格式。
 
@@ -125,6 +125,10 @@
 云端收到后写 `device.hw_state / hw_state_ts / hw_state_at`，打日志 `[硬件状态] 设备=device001 状态=finger_off（未佩戴）`；
 `/api/devices` 里能看到 `hwState / hwStateTs / hwStateAt`。硬件状态**不参与判定**（封板的预警逻辑不动），它负责回答“数据为什么不可信”。
 
+**固件 v0.91 的行为**：每轮判断“当前有没有按压”（状态量，不是“电平有没有变化”）；连续 10 秒没按压 →
+发 `{"state":"finger_off"}` 并暂停采样；按回来 → 发 `{"state":"ok"}` 并恢复采样。**未佩戴 ≠ 离线**：设备仍连着网，
+不要因为没按压就发 offline/关机。
+
 ## 7. 云端指令（`cmd/{deviceId}/req` → `cmd/{deviceId}/ack`，v0.9）
 
 链路：客户端 `POST /api/cmd` → 云端校验 + 写 `device_command`（`status=sent`）→ 发 `cmd/{deviceId}/req`（QoS 1，**不 retain**）
@@ -172,7 +176,7 @@
 | `online` | 连接在线（来自 `vital/{id}/status`：上线状态 + LWT 遗嘱离线） |
 | `hwState` / `hwStateTs` / `hwStateAt` | 设备硬件状态（来自 `vital/{id}/quality`），NULL = 从未上报 |
 | `dataAgeSec` | 距今最近一条有效数据多少秒（NULL = 从没收到过数据） |
-| `stale` | 云端看门狗：`dataAgeSec > watchdog.timeoutSec`（默认 30 秒 = 3 个 10 秒采样周期）→ 失联，需要检修。**和 `online` 是两回事**：LWT 看连接断没断，看门狗看“连着但没数据” |
+| `stale` | 云端看门狗：`dataAgeSec > watchdog.timeoutSec`（默认 30 秒）→ 失联，需要检修。**和 `online` 是两回事**：LWT 看连接断没断，看门狗看“连着但没数据”。**v0.91 豁免**：`hwState == finger_off`（明确报了未佩戴）时 `stale` 恒为 `false`——没数据是正常的，不算失联 |
 | `health` / `healthText` | 三档健康状态：`healthy` 健康 / `warning` 警告 / `danger` 危险。由该设备**未确认**预警的最高等级派生：3 级 → danger；1/2 级（提示/警告）→ warning；没有未确认预警 → healthy |
 
 响应顶层带 `onlineWindowSec` 和 `watchdogTimeoutSec`，客户端不用猜阈值。

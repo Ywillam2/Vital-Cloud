@@ -21,7 +21,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("vital-cloud"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.9.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.91.0"));
 
     // 日志格式：[时间] 内容
     qSetMessagePattern(QStringLiteral("[%{time yyyy-MM-dd HH:mm:ss}] %{message}"));

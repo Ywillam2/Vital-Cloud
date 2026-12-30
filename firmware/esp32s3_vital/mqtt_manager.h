@@ -8,7 +8,8 @@
 //   - 上行遥测：主题 vital/<deviceId>/up，载荷为 JSON，QoS 1，不 retain
 //   - 上线状态：主题 vital/<deviceId>/status，载荷 online，QoS 1，retain
 //   - 遗嘱 LWT：设备异常掉线时由 Broker 代发 vital/<deviceId>/status -> offline（QoS 1，retain）
-//   - 下行命令：订阅 cmd/<deviceId>/#（协议里预留）
+//   - 下行指令：订阅 cmd/<deviceId>/req（v0.91），执行后回 cmd/<deviceId>/ack
+//   - 硬件状态：vital/<deviceId>/quality（v0.91），QoS 1，retain
 //   - clientId = deviceId
 //
 // MQTT 库：ArduinoMqttClient 0.1.8（源码已内置在工程 src/ 目录，不需要在库管理器里安装）
@@ -29,7 +30,15 @@ bool publishTelemetry(const char* payload);
 // 发布设备状态 online / offline（QoS 1，retain=true）
 bool publishStatus(const char* status);
 
+// v0.91：发布指令回执 cmd/<deviceId>/ack（QoS 1，不 retain）
+bool publishAck(const char* payload);
+
+// v0.91：发布设备硬件状态 vital/<deviceId>/quality（QoS 1，retain=true）
+bool publishQuality(const char* payload);
+
 const char* topicUp();                  // "vital/<deviceId>/up"
 const char* topicStatus();              // "vital/<deviceId>/status"
+const char* topicAck();                 // "cmd/<deviceId>/ack"
+const char* topicQuality();             // "vital/<deviceId>/quality"
 
 }  // namespace MqttManager

@@ -17,7 +17,9 @@ MqttManager::CommandHandler s_cmdHandler = nullptr;
 
 char s_topicUp[64];      // vital/<deviceId>/up
 char s_topicStatus[64];  // vital/<deviceId>/status
-char s_topicCmd[64];     // cmd/<deviceId>/#
+char s_topicCmd[64];     // cmd/<deviceId>/req
+char s_topicAck[64];     // cmd/<deviceId>/ack
+char s_topicQuality[64]; // vital/<deviceId>/quality
 
 bool s_wasConnected = false;          // 上一轮是否在线（用来只在状态变化时打日志）
 bool s_everTried = false;             // 是否已经尝试过第一次连接
@@ -83,11 +85,11 @@ bool connectNow() {
   bool ok = MqttManager::publishStatus("online");
   Serial.printf("[MQTT] 上线状态 %s -> online（%s）\n", s_topicStatus, ok ? "QoS1 已确认" : "发布失败");
 
-  // 2) 订阅下行命令主题 cmd/<id>/#（协议里预留；ACL 里设备有 read 权限）
+  // 2) 订阅下行指令主题 cmd/<id>/req（v0.91；只订阅 /req，别用 cmd/<id>/#——否则自己发的 ack 也会收到）
   if (s_mqtt.subscribe(s_topicCmd, 1)) {
     Serial.printf("[MQTT] 已订阅下行主题 %s（QoS 1）\n", s_topicCmd);
   } else {
-    Serial.printf("[MQTT] 订阅 %s 失败（检查 ACL 是否给了设备 read cmd/<id>/# 的权限）\n", s_topicCmd);
+    Serial.printf("[MQTT] 订阅 %s 失败（检查 ACL 是否给了设备 read cmd/<id>/req 的权限）\n", s_topicCmd);
   }
   return true;
 }
@@ -101,7 +103,9 @@ void begin(CommandHandler onCommand) {
 
   snprintf(s_topicUp, sizeof(s_topicUp), "vital/%s/up", DEVICE_ID);
   snprintf(s_topicStatus, sizeof(s_topicStatus), "vital/%s/status", DEVICE_ID);
-  snprintf(s_topicCmd, sizeof(s_topicCmd), "cmd/%s/#", DEVICE_ID);
+  snprintf(s_topicCmd, sizeof(s_topicCmd), "cmd/%s/req", DEVICE_ID);
+  snprintf(s_topicAck, sizeof(s_topicAck), "cmd/%s/ack", DEVICE_ID);
+  snprintf(s_topicQuality, sizeof(s_topicQuality), "vital/%s/quality", DEVICE_ID);
 
   s_mqtt.setId(DEVICE_ID);  // clientId 用设备号本身；不要和后端 vital-cloud-backend 冲突
   if (strlen(MQTT_USER) > 0) {
@@ -185,6 +189,38 @@ const char* topicUp() {
 
 const char* topicStatus() {
   return s_topicStatus;
+}
+
+bool publishAck(const char* payload) {
+  if (payload == nullptr || !s_mqtt.connected()) {
+    return false;
+  }
+  // 回执不是状态，不 retain：后连上来的订阅者不该收到旧回执
+  if (!s_mqtt.beginMessage(s_topicAck, false, 1)) {
+    return false;
+  }
+  s_mqtt.print(payload);
+  return s_mqtt.endMessage() == 1;
+}
+
+bool publishQuality(const char* payload) {
+  if (payload == nullptr || !s_mqtt.connected()) {
+    return false;
+  }
+  // 硬件状态是“状态”不是“事件”，retain=true：后订阅的设备也能立刻知道现在是不是未佩戴
+  if (!s_mqtt.beginMessage(s_topicQuality, true, 1)) {
+    return false;
+  }
+  s_mqtt.print(payload);
+  return s_mqtt.endMessage() == 1;
+}
+
+const char* topicAck() {
+  return s_topicAck;
+}
+
+const char* topicQuality() {
+  return s_topicQuality;
 }
 
 }  // namespace MqttManager

@@ -5,6 +5,8 @@
 现在数据源是**模拟的**（一位“稳定期 COPD 患者”的合理波动），所以**不接任何传感器也能把端 → 云整条链路跑通**；传感器到了以后只改 `sensor_sim.cpp`，主程序一行不动。
 
 > 状态：PlatformIO 编译链接通过（RAM 18.2%、Flash 28.3%）；**2026-12-28 已在真板 ESP32-S3 上烧录跑通**：WiFi 连接、SNTP 对时、MQTT 上报 `vital/device001/up`（QoS 1 已确认）都正常，串口可见 `[采样] … {"msgId":…,"hr":77,"spo2":96,…}` 和 `[上报] 已发布到 vital/device001/up（QoS 1 已确认）`。**待验**：云端 `[入库]` 与看板显示、断网缓存补发、LWT 离线。Arduino IDE 3.x 新内核没条件验；第一次编译/烧录如果报错，把红色报错原文发给 Claude。
+>
+> **v0.91 新增（待烧录验证）**：下行指令回执（订阅 `cmd/<id>/req`，执行后回 `cmd/<id>/ack`）、硬件状态 `vital/<id>/quality`、手指按压检测（10 秒没按 → `finger_off` 并暂停采样；按回 → `ok` 恢复）。
 
 ---
 
@@ -17,7 +19,7 @@
 | `sensor_sim.h/.cpp` | 数据采集 | **当前是模拟数据源**（随机游走）；接真实传感器时只换这个文件 |
 | `vital_payload.h/.cpp` | 本地清洗 + 报文组装 | 按协议合理范围剔除明显不可能的指标（如 spo2=130），再拼 UTF-8 JSON，一条约 120 字节 |
 | `offline_buffer.h/.cpp` | 断网缓存 | 环形缓冲（默认 60 条 × 192 字节 ≈ 11.5 KB），发不出去就暂存原文（含原 `ts`），重连后按顺序补发 |
-| `mqtt_manager.h/.cpp` | MQTT 上报与状态 | `vital/<id>/up`（QoS1 不 retain）；`vital/<id>/status` 上线 `online`（QoS1 retain）；遗嘱 `offline`；订阅下行 `cmd/<id>/#` |
+| `mqtt_manager.h/.cpp` | MQTT 上报与状态 | `vital/<id>/up`（QoS1 不 retain）；`vital/<id>/status` 上线 `online`（QoS1 retain）；遗嘱 `offline`；订阅下行 `cmd/<id>/req`、回执 `cmd/<id>/ack`、硬件状态 `vital/<id>/quality`（v0.91） |
 | `src/` | 内置 MQTT 库 | ArduinoMqttClient 0.1.8 源码原样放在这里（LGPL，见 `src/LICENSE.txt`），**不需要在库管理器里安装** |
 | `esp32s3_vital.ino` | 主程序 | 把上面几个模块按状态机串起来：WiFi → 对时 → 补发缓存 → 到点采样上报；另外每 60 秒打一行心跳 |
 | `vital_config.h` | 配置 | **烧录前只需要改这一个文件**（WiFi、Broker 地址、设备号、上报间隔） |
@@ -90,7 +92,7 @@
 [MQTT] 正在连接 Broker 192.168.1.7:1883 ...
 [MQTT] 已连接到 Broker（clientId=device001）
 [MQTT] 上线状态 vital/device001/status -> online（QoS1 已确认）
-[MQTT] 已订阅下行主题 cmd/device001/#（QoS 1）
+[MQTT] 已订阅下行主题 cmd/device001/req（QoS 1）
 [采样] #1 ts=1798xxxxxx 123 字节  {"msgId":"device001-1798xxxxxx123","ts":1798xxxxxx,"hr":74,"spo2":97,"resp":15,"temp":36.5,"activity":"still","battery":100}
 [上报] 已发布到 vital/device001/up（QoS 1 已确认）
 [心跳] 运行 60 秒  堆=xxxxx  WiFi RSSI=-52 dBm  MQTT=在线  缓存=0/60  已发布=6  已丢=0
@@ -116,22 +118,35 @@
 
 直接把板子断电（拔线或按住 RST），**不要**等 `[心跳]`。约 45 秒后（Broker 等 1.5 倍心跳 30×1.5=45 秒 没收到包，就替设备发遗嘱）`vital-cloud` 打印 `[状态] 设备=device001 离线`，看板“设备”页变离线；板子重新上电后又变回在线。
 
-### 验收 3：云端下行命令（协议里预留的 `cmd/<id>/#`）
+### 验收 3：云端指令 + 回执（v0.91，`cmd/<id>/req` → `cmd/<id>/ack`）
 
-用 MQTTX 连本机 Broker，往 `cmd/device001/interval` 发一条 `{"interval":5}`，串口打印
-`[下行] 上报间隔已改为 5 秒（仅本次通电有效，重新上电回到 1 秒）`，之后采样变快。
-（目前云端后端还没有发这条命令的功能，是留给以后“云端调参不用刷固件”的接口。）
+- 用云端接口发（推荐）：`curl.exe -X POST "http://127.0.0.1:8080/api/cmd?device=device001&type=ping"`
+  → 串口打印 `[指令回执] cmdId=... ok pong（已发布）`；`GET /api/cmd?id=<cmdId>` 由 `sent` 变 `acked`。
+- 也可以用 MQTTX 往 `cmd/device001/req` 手动发：
+  `{"cmdId":"test-1","type":"set_interval","params":{"interval":5},"issuedAt":0,"expireAt":0}`
+  → 串口 `[下行] 上报间隔已改为 5 秒…`，并回 `cmd/device001/ack`（MQTTX 订阅它能看到回执）。
+- 三种指令：`set_interval`（`params.interval` 1~3600）、`report_now`（立即采一次并上报）、`ping`（回 pong）。
+- 同一个 `cmdId` 重复发：不重复执行，只把上次的回执再发一遍；超过 `expireAt` 的指令不执行（回 failed）。
+
+### 验收 4：手指按压 / 硬件状态（v0.91）
+
+- 现在是模拟数据源：`SensorSim::fingerPresent()` 永远返回 true（假装一直按着），所以要等接了真传感器才能看到 `finger_off`；想先看效果，把 `sensor_sim.cpp` 里的 `fingerPresent()` 临时改成 `return false;` 再烧录。
+- 连续 10 秒没检测到按压 → 发 `vital/device001/quality`：`{"state":"finger_off","ts":...}`，串口
+  `[按压] 10 秒没检测到按压 -> 未佩戴（finger_off），暂停采样`；期间不采样。
+- 手指按回去 → 发 `{"state":"ok",...}` → `[按压] 检测到手指按下 -> 恢复采样`，采样恢复。
+- 云端：`/api/devices` 的 `hwState` 变 `finger_off`，并且看门狗不会把“未佩戴”判成失联（`stale` 豁免）。注意这不是“离线”——设备还连着网。
 
 ---
 
 ## 5. 接真实传感器时改哪里
 
-只改 `sensor_sim.cpp` 里的 `SensorSim::begin()` 和 `SensorSim::read()`，函数名和 `VitalSample` 结构别动，主程序一行不改：
+只改 `sensor_sim.cpp` 里的 `SensorSim::begin()`、`SensorSim::read()` 和 `SensorSim::fingerPresent()`（v0.91 手指按压检测：有手指按着返回 true），函数名和 `VitalSample` 结构别动，主程序一行不改：
 
 - **心率 / 血氧**（如 MAX30102）：`s.hasHr = true; s.hr = ...; s.hasSpo2 = true; s.spo2 = ...;`
 - **体温**（如 DS18B20 / MLX90614 / NTC）：`s.hasTemp = true; s.temp = ...;`
 - **呼吸率**：若没有直接测呼吸的传感器，可以不填（`s.hasResp = false`），报文里就不会出现 `resp` 字段——协议是“四个生理指标至少给一个”
 - **活动状态**（如 MPU6050 六轴）：`strcpy(s.activity, "still");`
+- **手指按压**：`fingerPresent()` —— 例如 MAX30102 看红外反射强度是否超过阈值；体温传感器看读数是否接近体温（而不是室温）
 
 没接的指标把对应的 `hasXxx` 置 `false`，**不要**填 0 占位（协议明确要求，云端会把 0 当超出范围拒收）。
 

@@ -9,8 +9,9 @@
  *   4. 本地清洗（剔除明显不可能的指标）+ 组 JSON   -> vital_payload.h/.cpp
  *   5. 断网缓存：发不出去就暂存，重连后原样补发     -> offline_buffer.h/.cpp
  *   6. MQTT 上报：vital/<id>/up（QoS1 不 retain）、
- *      上线状态 vital/<id>/status（QoS1 retain）、
- *      遗嘱 offline、订阅下行 cmd/<id>/#          -> mqtt_manager.h/.cpp
+ *      上线状态 vital/<id>/status（QoS1 retain）、遗嘱 offline -> mqtt_manager.h/.cpp
+ *   7. 下行指令 cmd/<id>/req -> cmd/<id>/ack；硬件状态 vital/<id>/quality（v0.91）
+ *   8. 手指按压检测：10 秒没按 -> finger_off + 暂停采样（v0.91）
  *
  * 用法：打开本目录下的 esp32s3_vital.ino，先把 vital_config.h 里的
  *       WIFI_SSID / WIFI_PASSWORD / MQTT_HOST 改成真实值，再上传。
@@ -40,6 +41,20 @@ static unsigned long g_lastSampleMs = 0;               // 上一次采样的时�
 static unsigned long g_lastHeartbeatMs = 0;            // 上一次打印心跳的时刻
 static uint32_t g_sampleSeq = 0;                       // 本次通电第几次采样
 static uint32_t g_publishedCount = 0;                  // 本次通电累计被 broker 确认的条数
+
+// ---- v0.91 手指按压 / 硬件状态 ----
+static const unsigned long FINGER_OFF_TIMEOUT_MS = 10000UL;  // 10 秒没按压 -> finger_off
+static bool g_fingerOn = true;              // 当前是否按着（开机先当按着；连续 10 秒没按才判未佩戴）
+static unsigned long g_fingerLastOnMs = 0;  // 最近一次检测到按压的时刻
+static char g_qualityState[16] = "ok";      // 要上报的硬件状态：ok / finger_off
+static bool g_qualityDirty = true;          // 有硬件状态还没发出去（连上 Broker 后先报一次 ok）
+static bool g_wasMqttConnected = false;
+
+// ---- v0.91 下行指令去重 ----
+static char g_lastCmdId[40] = "";
+static char g_lastAckPayload[256] = "";
+
+static void takeSampleAndPublish();  // 定义在后面；下行 report_now 要直接调用它
 
 // ---------------- 启动信息 ----------------
 
@@ -76,30 +91,151 @@ static bool configIsPlaceholder() {
          strcmp(MQTT_HOST, "YOUR_BROKER_IP") == 0;
 }
 
-// ---------------- 下行命令（cmd/<deviceId>/#）----------------
+// ---------------- 下行指令（cmd/<deviceId>/req -> cmd/<deviceId>/ack，v0.91）----------------
 
-// 目前只认一种：{"interval": 30} —— 临时改上报间隔（秒），仅本次通电有效
+// 从 "key":"value" 里取字符串值（固件不引 JSON 库，够用即可：不处理转义）
+static bool jsonGetString(const char* src, const char* key, char* out, size_t outSize) {
+  char needle[48];
+  snprintf(needle, sizeof(needle), "\"%s\"", key);
+  const char* p = strstr(src, needle);
+  if (p == nullptr) return false;
+  p = strchr(p + strlen(needle), ':');
+  if (p == nullptr) return false;
+  p++;
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != '"') return false;
+  p++;
+  size_t i = 0;
+  while (*p != '\0' && *p != '"' && i + 1 < outSize) out[i++] = *p++;
+  out[i] = '\0';
+  return i > 0;
+}
+
+// 从 "key": 123 里取整数
+static bool jsonGetLong(const char* src, const char* key, long* out) {
+  char needle[48];
+  snprintf(needle, sizeof(needle), "\"%s\"", key);
+  const char* p = strstr(src, needle);
+  if (p == nullptr) return false;
+  p = strchr(p + strlen(needle), ':');
+  if (p == nullptr) return false;
+  char* end = nullptr;
+  long v = strtol(p + 1, &end, 10);
+  if (end == p + 1) return false;
+  *out = v;
+  return true;
+}
+
+// 组一条回执发布到 cmd/<id>/ack，并记住它——QoS1 重投同一个 cmdId 时原样再发一次
+static void sendAck(const char* cmdId, bool ok, const char* detail) {
+  char payload[256];
+  snprintf(payload, sizeof(payload),
+           "{\"cmdId\":\"%s\",\"status\":\"%s\",\"detail\":\"%s\",\"state\":{\"interval\":%lu},\"ts\":%lu}",
+           cmdId, ok ? "ok" : "failed", detail, (unsigned long)g_intervalSec,
+           (unsigned long)TimeSync::nowEpoch());
+  const bool sent = MqttManager::publishAck(payload);
+  Serial.printf("[指令回执] cmdId=%s %s %s（%s）\n", cmdId, ok ? "ok" : "failed", detail,
+                sent ? "已发布" : "发布失败");
+  strncpy(g_lastCmdId, cmdId, sizeof(g_lastCmdId) - 1);
+  g_lastCmdId[sizeof(g_lastCmdId) - 1] = '\0';
+  strncpy(g_lastAckPayload, payload, sizeof(g_lastAckPayload) - 1);
+  g_lastAckPayload[sizeof(g_lastAckPayload) - 1] = '\0';
+}
+
+// 下行指令：{"cmdId":"...","type":"set_interval|report_now|ping","params":{...},"issuedAt":..,"expireAt":..}
 static void handleCommand(const char* topic, const char* payload, int len) {
   (void)topic;
   (void)len;
 
-  const char* key = strstr(payload, "\"interval\"");
-  if (key == nullptr) {
-    Serial.println("[下行] 未识别的命令（目前只支持 {\"interval\":秒}），忽略");
+  char cmdId[40];
+  if (!jsonGetString(payload, "cmdId", cmdId, sizeof(cmdId))) {
+    Serial.println("[下行] 指令缺 cmdId（新协议 cmd/<id>/req 必须带），忽略");
     return;
   }
-  const char* colon = strchr(key, ':');
-  if (colon == nullptr) {
+  // QoS1 可能重投同一条指令：不重复执行，把上一条回执原样再发一次
+  if (strcmp(cmdId, g_lastCmdId) == 0 && g_lastAckPayload[0] != '\0') {
+    MqttManager::publishAck(g_lastAckPayload);
+    Serial.println("[下行] 重复的 cmdId，不重复执行，重发上次回执");
     return;
   }
 
-  long v = strtol(colon + 1, nullptr, 10);
-  if (v >= 1 && v <= 3600) {
+  char type[24];
+  if (!jsonGetString(payload, "type", type, sizeof(type))) {
+    sendAck(cmdId, false, "缺 type 字段");
+    return;
+  }
+
+  // 过期指令不执行（设备离线很久回来、Broker 又有旧消息时兜底）
+  long expireAt = 0;
+  if (jsonGetLong(payload, "expireAt", &expireAt) && expireAt > 0 &&
+      (long)TimeSync::nowEpoch() > expireAt) {
+    sendAck(cmdId, false, "指令已过期，未执行");
+    return;
+  }
+
+  if (strcmp(type, "set_interval") == 0) {
+    long v = 0;
+    if (!jsonGetLong(payload, "interval", &v) || v < 1 || v > 3600) {
+      sendAck(cmdId, false, "interval 需在 1~3600 秒之间");
+      return;
+    }
     g_intervalSec = (uint32_t)v;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "上报间隔已改为 %ld 秒（仅本次通电有效）", v);
+    sendAck(cmdId, true, detail);
     Serial.printf("[下行] 上报间隔已改为 %lu 秒（仅本次通电有效，重新上电回到 %d 秒）\n",
                   (unsigned long)g_intervalSec, PUBLISH_INTERVAL_SEC);
+  } else if (strcmp(type, "report_now") == 0) {
+    takeSampleAndPublish();
+    sendAck(cmdId, true, "已立即采样并上报一次");
+  } else if (strcmp(type, "ping") == 0) {
+    sendAck(cmdId, true, "pong");
   } else {
-    Serial.println("[下行] interval 超出 [1, 3600] 秒，忽略");
+    char detail[64];
+    snprintf(detail, sizeof(detail), "不支持的指令类型：%s", type);
+    sendAck(cmdId, false, detail);
+  }
+}
+
+// ---------------- 手指按压 / 硬件状态（v0.91）----------------
+
+// 10 秒没检测到按压 -> 认为“未佩戴”（finger_off），暂停采样；按回来 -> ok，恢复采样。
+// 判的是“当前有没有按压”这个状态，不是“电平有没有变化”（手指一直按着电平也不会变）。
+static void flushQualityState() {
+  if (!g_qualityDirty || !MqttManager::isConnected()) {
+    return;
+  }
+  char payload[96];
+  snprintf(payload, sizeof(payload), "{\"state\":\"%s\",\"ts\":%lu}", g_qualityState,
+           (unsigned long)TimeSync::nowEpoch());
+  if (MqttManager::publishQuality(payload)) {
+    g_qualityDirty = false;
+    Serial.printf("[硬件状态] %s -> %s（QoS 1 已确认）\n", MqttManager::topicQuality(), payload);
+  }
+}
+
+static void setQualityState(const char* state) {
+  if (strcmp(g_qualityState, state) == 0 && !g_qualityDirty) {
+    return;
+  }
+  strncpy(g_qualityState, state, sizeof(g_qualityState) - 1);
+  g_qualityState[sizeof(g_qualityState) - 1] = '\0';
+  g_qualityDirty = true;
+  flushQualityState();
+}
+
+static void updateFingerState(unsigned long now) {
+  if (SensorSim::fingerPresent()) {
+    g_fingerLastOnMs = now;
+    if (!g_fingerOn) {
+      g_fingerOn = true;
+      Serial.println("[按压] 检测到手指按下 -> 恢复采样");
+      setQualityState("ok");
+    }
+  } else if (g_fingerOn && now - g_fingerLastOnMs >= FINGER_OFF_TIMEOUT_MS) {
+    g_fingerOn = false;
+    Serial.println("[按压] 10 秒没检测到按压 -> 未佩戴（finger_off），暂停采样");
+    setQualityState("finger_off");
   }
 }
 
@@ -229,12 +365,23 @@ void loop() {
   // 3) MQTT 状态机：收下行消息、心跳、断线 5 秒重连（连上后自动发 online）
   MqttManager::loop();
 
+  // 刚连上 Broker：把当前硬件状态（ok / finger_off）报一遍；断网期间没发出去的在这里补
+  bool mqttUp = MqttManager::isConnected();
+  if (mqttUp && !g_wasMqttConnected) {
+    g_qualityDirty = true;
+  }
+  g_wasMqttConnected = mqttUp;
+  flushQualityState();
+
   // 4) 把断网期间攒下的旧报文按顺序补发
   drainOffline();
 
-  // 5) 到点采样上报
+  // 5) 手指按压状态：10 秒没按 -> finger_off（暂停采样）；按回来 -> ok 恢复
   unsigned long now = millis();
-  if (now - g_lastSampleMs >= g_intervalSec * 1000UL) {
+  updateFingerState(now);
+
+  // 6) 到点采样上报（未佩戴时不采）
+  if (g_fingerOn && now - g_lastSampleMs >= g_intervalSec * 1000UL) {
     g_lastSampleMs = now;
     takeSampleAndPublish();
   }

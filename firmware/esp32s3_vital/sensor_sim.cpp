@@ -66,4 +66,9 @@ VitalSample read() {
   return s;
 }
 
+bool fingerPresent() {
+  // 模拟数据源：默认一直有手指按着（接真传感器后按实际信号改，见 sensor_sim.h 注释）
+  return true;
+}
+
 }  // namespace SensorSim

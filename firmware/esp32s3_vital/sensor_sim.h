@@ -17,4 +17,9 @@ namespace SensorSim {
 void begin();          // 初始化（随机种子、个体差异）
 VitalSample read();    // 读一次，返回这一次的生理参数
 
+// v0.91 手指按压检测：当前有没有手指按在传感器上。
+// 现在是模拟数据源，默认一直“有按压”（返回 true）；接真传感器后在 .cpp 里按实际信号改：
+//   例如 MAX30102 看红外反射强度是否高于阈值；体温传感器看读数是否接近体温（不是室温）。
+bool fingerPresent();
+
 }  // namespace SensorSim

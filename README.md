@@ -1,7 +1,7 @@
 # vital-cloud · 便携式多生理参数监测仪 云端服务平台
 
 > 毕业设计《面向慢性病患者的便携式多生理参数监测仪与云端预警平台》——云端部分
-> 当前进度：**v0.9 · 云端指令 + 硬件状态 + 看门狗**——v0.7 联合判定 / v0.8 参数择优继续保留；v0.9 新增云端指令服务（`POST /api/cmd` → `cmd/{id}/req` → 设备 `cmd/{id}/ack` → 超时）、设备硬件状态主题（`vital/{id}/quality`）、数据超时看门狗（`/api/devices` 的 `stale`）和三档健康状态（`health`）
+> 当前进度：**v0.91 · 云端指令 + 硬件状态 + 看门狗（端侧接上）**——v0.7 联合判定 / v0.8 参数择优继续保留；v0.9 云端新增云端指令服务（`POST /api/cmd` → `cmd/{id}/req` → 设备 `cmd/{id}/ack` → 超时）、设备硬件状态主题（`vital/{id}/quality`）、数据超时看门狗（`/api/devices` 的 `stale`）和三档健康状态（`health`）；v0.91 固件接上指令回执 / quality 上报 / 手指按压检测（10 秒没按 → `finger_off` 暂停采样），采样默认 1 秒，`stale` 对 `finger_off` 豁免
 >
 > 先看这一页：**[docs/问题-决策-结果.md](docs/问题-决策-结果.md)** —— 每个问题怎么决策的、代码在哪、现在做到哪一步
 
@@ -30,6 +30,7 @@
 - **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列（5 个种子 × 标准 / 亚临床两个场景），对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（终版：方向感知单侧 Z 把误报 4.49 → 0.15 时段/人天、富集 64 倍；亚临床场景下 R_k 把检出 85.8% → 90.0%；择优参数已写回 config：kJoint 1.5、gammaV 1.2、gate 4/5）
 - 17 个 HTTP 接口（14 个 GET 查询 + 3 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
 - **v0.9 云端指令 + 硬件状态 + 看门狗**：`POST /api/cmd` 下发指令（白名单 `set_interval` / `report_now` / `ping`）→ 发布 `cmd/{deviceId}/req` → 设备回 `cmd/{deviceId}/ack` → `device_command` 状态 `sent/acked/failed/timeout`（`command.timeoutSec` 默认 15 秒）；设备硬件状态走 `vital/{deviceId}/quality`（`ok` / `finger_off` / `sensor_fault`）；`/api/devices` 新增 `hwState`、`dataAgeSec`、`stale`（看门狗：30 秒没有效数据判失联）、`health` / `healthText`（健康 / 警告 / 危险）。报文见 `docs/protocol.md` §6–§8；`vital-sim` 也能回 ack（收到 `set_interval` / `report_now` / `ping` 会执行并回执）
+- **v0.91 端侧接上**：固件订阅 `cmd/{id}/req`、解析 `cmdId/type/params/expireAt` → 执行 → 回 `cmd/{id}/ack`（`cmdId` 去重）；发 `vital/{id}/quality`（连续 10 秒没按压 → `finger_off` 并暂停采样，按回 → `ok` 恢复）；采样默认 1 秒（`set_interval` 范围 1~3600）；`stale` 对 `hwState=finger_off` 豁免。**固件待烧录验证**
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
 
 ## 2. 目录结构
@@ -528,6 +529,7 @@ mosquitto.exe -c mosquitto.auth.conf -v
 > v0.7 已完成（联合判定）：单侧方向 Z + V_k + R_k + L-of-Q 写进 `AlertEngine`（`alert.risk.enabled=true`）；离线仿真对照 + C++ 引擎回放见 `docs/experiment-report.md`、`tools/eval/`
 > v0.8 已完成（参数择优，2026-12-29）：对比实验终版（5 种子 × 标准/亚临床两场景）→ `alert.risk` 改 `kJoint` 2.0→1.5、`gammaV` 1.5→1.2、`gateL/gateQ` 3/3→4/5（标准场景误报 0.16→0.07 时段/人天、提前量 +10.3→+13.8 h；亚临床检出 90.8%→100%），见 `docs/experiment-report.md` §8
 > v0.9 已完成（云端指令 + 硬件状态 + 看门狗，2026-12-30）：`POST /api/cmd` 下发指令（白名单 `set_interval` / `report_now` / `ping`）→ `cmd/{id}/req` → 设备 `cmd/{id}/ack` → `device_command` 状态 `sent/acked/failed/timeout`（默认 15 秒超时）；`vital/{id}/quality` 硬件状态 → `device.hw_state`；数据超时看门狗（30 秒无数据 → `stale`）+ 三档健康状态（`/api/devices` 的 `health`）；`vital-sim` 支持指令回执。**客户端（Qt 上位机）与固件侧（收 req 回 ack、发 quality）还没做**；已有库要先跑 `sql/upgrade_v0.9.sql`
+> v0.91（2026-12-30）：固件接上 v0.9 协议（`cmd/{id}/req` → `cmd/{id}/ack`、`vital/{id}/quality` 上报、手指按压 10 秒 → `finger_off` 暂停采样、按回 `ok`）；采样默认 1 秒、`set_interval` 1~3600；`stale` 对 `finger_off` 豁免。**固件待烧录验证**
 
 1. **看板**：Qt 桌面端 / 网页 / Android 任选，统一调第 5 节的接口（Qt 用 `QNetworkAccessManager`，网页用 `fetch`，Android 也一样）。看板要画的：实时曲线（`/api/vital/history`）、个人基线与阈值带（`/api/baseline`）、预警列表与确认按钮（`/api/alerts` + `POST /api/alerts/ack`）
 2. **设备在线状态**：设备用 MQTT 遗嘱消息（LWT）发 `vital/{deviceId}/status`，后端订阅后更新 `device` 表 / 新增 online 字段（`/api/devices` 的 online 就能从“看最后活跃时间”升级成真正的在线状态）
