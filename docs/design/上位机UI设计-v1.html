@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>呼吸监护 · 上位机 UI 设计稿 v1</title>
+<style>
+:root{
+  --paper:#EDF2EE;
+  --paper-2:#E4EDE8;
+  --ink:#142E2B;
+  --ink-2:#3C5652;
+  --ink-3:#6F8580;
+  --line:#D2DFD9;
+  --line-2:#BCCDC7;
+  --pine:#0C3B36;
+  --jade:#0E7A6C;
+  --jade-bright:#6FD3BC;
+  --amber:#A8741A;
+  --amber-bg:#F4E8CE;
+  --crimson:#A5454E;
+  --crimson-bg:#F4DEE0;
+  --serif:"STZhongsong","Songti SC","STSong","Source Han Serif SC","Noto Serif SC","SimSun",serif;
+  --sans:"PingFang SC","Microsoft YaHei","Noto Sans SC","Hiragino Sans GB",sans-serif;
+  --num:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow","Segoe UI",sans-serif;
+}
+*{box-sizing:border-box;}
+html,body{margin:0;}
+body{
+  background:#D8E2DC;
+  color:var(--ink);
+  font:13.5px/1.6 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  padding:26px 20px 60px;
+}
+button{font:inherit;color:inherit;}
+:focus-visible{outline:2px solid var(--jade);outline-offset:2px;}
+
+.deck{max-width:1280px;margin:0 auto;}
+
+/* ---------- 设计稿页头 + 状态切换（不属于界面本体） ---------- */
+.sheet-head{display:flex;align-items:flex-end;justify-content:space-between;margin:0 2px 14px;}
+.sheet-title{font-family:var(--serif);font-size:22px;font-weight:700;letter-spacing:.1em;margin:0;}
+.sheet-sub{margin:4px 0 0;font-size:12.5px;color:#55706B;letter-spacing:.02em;}
+
+.switcher{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 2px 12px;}
+.switch-label{font-size:12px;color:#5C7872;margin-right:2px;letter-spacing:.04em;}
+.sw{font-size:12.5px;color:var(--ink-2);background:transparent;border:1px solid #B9CAC4;padding:4px 13px;border-radius:999px;cursor:pointer;}
+.sw:hover{background:#E9F1EC;}
+.sw.is-on{background:var(--pine);border-color:var(--pine);color:#EFF9F4;}
+.switch-hint{font-size:12px;color:#738984;margin-left:6px;}
+
+.stage{width:100%;overflow:hidden;}
+
+/* ---------- 窗口 ---------- */
+.window{
+  width:1280px;
+  background:var(--paper);
+  border:1px solid #C4D3CD;
+  border-radius:12px;
+  overflow:hidden;
+  transform-origin:top left;
+  box-shadow:0 30px 60px -34px rgba(10,38,33,.55), 0 1px 0 rgba(255,255,255,.65) inset;
+}
+
+/* ---------- 顶栏 ---------- */
+.appbar{
+  height:46px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 28px;border-bottom:1px solid var(--line);background:#F3F8F5;
+}
+.brand{display:flex;align-items:baseline;gap:10px;}
+.brand-name{font-family:var(--serif);font-size:20px;font-weight:700;letter-spacing:.14em;}
+.brand-sub{font-size:11px;color:var(--ink-3);letter-spacing:.04em;}
+.devpick{
+  display:flex;align-items:center;gap:8px;padding:3px 12px 3px 14px;
+  border:1px solid var(--line-2);border-radius:999px;background:#FBFDFC;font-size:12.5px;
+}
+.devpick-id{font-weight:600;letter-spacing:.02em;}
+.devpick-caret{font-size:10px;color:var(--ink-3);margin-top:-2px;}
+.appbar-right{display:flex;align-items:baseline;gap:10px;font-size:12px;}
+.cloud-ok{color:var(--jade);}
+.cloud-ok::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--jade);margin-right:6px;vertical-align:1px;}
+.cloud-addr{font-family:var(--num);font-size:11.5px;color:var(--ink-3);letter-spacing:.02em;}
+
+/* ---------- 状态带（hero） ---------- */
+.hero{
+  position:relative;overflow:hidden;
+  padding:24px 32px 36px;
+  display:flex;justify-content:space-between;align-items:flex-end;
+  background:var(--pine);color:#EAF5F0;
+  transition:background .35s ease;
+}
+.hero.s-warning{background:#4C3813;}
+.hero.s-danger{background:#4A1E27;}
+.hero-left{display:flex;align-items:center;gap:18px;position:relative;z-index:1;}
+.hero-tag{
+  writing-mode:vertical-rl;font-size:11px;letter-spacing:.34em;
+  color:rgba(226,243,237,.5);line-height:1;
+}
+.hero-state{
+  font-family:var(--serif);font-weight:700;font-size:66px;line-height:1;
+  letter-spacing:.12em;color:#F3FAF7;
+}
+.hero-note{
+  align-self:flex-end;margin-bottom:9px;font-size:13px;
+  color:rgba(226,243,237,.68);letter-spacing:.02em;
+}
+.hero-facts{display:flex;gap:30px;align-items:flex-end;position:relative;z-index:1;}
+.hf{display:flex;flex-direction:column;gap:3px;}
+.hf .k{font-size:11px;color:rgba(226,243,237,.45);letter-spacing:.06em;}
+.hf .v{font-size:15px;color:#EAF5F0;letter-spacing:.01em;white-space:nowrap;}
+.hf .v.warn{color:#F0C56A;}
+.hf .v.bad{color:#F5A4AC;}
+
+.hero-wave{position:absolute;left:0;bottom:0;width:100%;height:32px;color:var(--jade-bright);opacity:.55;pointer-events:none;}
+.hero-wave path{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;}
+.hero.s-warning .hero-wave{color:#D8AE5B;}
+.hero.s-danger .hero-wave{color:#DD9AA2;}
+#waveG{animation:wave-drift var(--wave-dur,4s) linear infinite;}
+@keyframes wave-drift{to{transform:translateX(-320px);}}
+@media (prefers-reduced-motion:reduce){#waveG{animation:none;}}
+
+/* ---------- 主体两栏 ---------- */
+.main{display:grid;grid-template-columns:minmax(0,1fr) 384px;}
+.left{padding:22px 28px 24px 32px;}
+.right{border-left:1px solid var(--line);padding:16px 26px 22px 24px;}
+
+/* ---------- 四个读数 ---------- */
+.vitals{display:grid;grid-template-columns:repeat(4,1fr);}
+.vital{padding:0 16px 0 16px;}
+.vital:first-child{padding-left:0;}
+.vital:last-child{padding-right:0;}
+.vital + .vital{border-left:1px solid var(--line);}
+.vital-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;}
+.vital-name{font-size:13px;color:var(--ink-2);letter-spacing:.02em;}
+.vital-code{font-size:10.5px;color:var(--ink-3);letter-spacing:.06em;}
+.vital-num{
+  font-family:var(--num);font-weight:500;font-size:58px;line-height:1.12;
+  letter-spacing:-.01em;font-variant-numeric:tabular-nums;margin:2px 0 0;
+}
+.vital-num .unit{font-family:var(--sans);font-size:15px;font-weight:400;color:var(--ink-3);margin-left:5px;letter-spacing:0;}
+.vital-num.warn{color:var(--amber);}
+.vital-num.bad{color:var(--crimson);}
+
+.ruler{position:relative;height:18px;margin-top:6px;}
+.ruler-track{position:absolute;left:0;right:0;top:8px;height:2px;background:#C8D7D1;}
+.ruler-band{position:absolute;top:5px;height:8px;border-radius:4px;background:rgba(14,122,108,.18);}
+.ruler-dot{position:absolute;top:4px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:var(--jade);border:2px solid var(--paper);}
+.ruler-dot.warn{background:var(--amber);}
+.ruler-dot.bad{background:var(--crimson);}
+.ruler-bounds{display:flex;justify-content:space-between;align-items:baseline;margin-top:2px;font-family:var(--num);font-size:11px;color:var(--ink-3);}
+.ruler-bounds .cap{font-family:var(--sans);font-size:10.5px;color:#86998F;letter-spacing:.06em;}
+
+/* ---------- 趋势 ---------- */
+.trend{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);}
+.trend-head{display:flex;align-items:baseline;gap:16px;margin-bottom:2px;}
+.sec-title{font-family:var(--serif);font-size:19px;font-weight:700;letter-spacing:.08em;margin:0;}
+.tabs{display:flex;gap:2px;margin-left:4px;}
+.tab{border:0;background:none;font-size:12.5px;color:var(--ink-3);padding:3px 9px;border-bottom:2px solid transparent;cursor:default;}
+.tab.on{color:var(--ink);border-bottom-color:var(--jade);}
+.trend-meta{margin-left:auto;font-size:11.5px;color:var(--ink-3);}
+#chart{display:block;width:100%;height:auto;margin-top:2px;}
+#chart .ax{font-family:var(--num);font-size:11px;fill:var(--ink-3);}
+
+/* ---------- 右栏 ---------- */
+.block{padding-bottom:15px;margin-bottom:14px;border-bottom:1px solid var(--line);}
+.block:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0;}
+.block-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:9px;}
+.block-note{font-size:12px;color:var(--ink-3);}
+
+.alert{border-left:3px solid var(--amber);padding:1px 0 1px 13px;}
+.alert.l3{border-left-color:var(--crimson);}
+.alert-top{display:flex;align-items:center;gap:10px;margin-bottom:5px;}
+.lvl{font-size:11.5px;letter-spacing:.04em;padding:1px 8px;border-radius:3px;background:var(--amber-bg);color:#6E4C12;}
+.lvl.l3{background:var(--crimson-bg);color:#7A2C34;}
+.alert-time{font-family:var(--num);font-size:12px;color:var(--ink-3);}
+.alert-msg{margin:0 0 9px;font-size:13px;line-height:1.65;}
+.alert-empty{margin:0;font-size:13px;color:var(--ink-2);}
+.acked-note{margin:9px 0 0;font-size:11.5px;color:var(--ink-3);}
+
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:9px 18px;margin:0;}
+.fact{display:flex;flex-direction:column;gap:1px;}
+.fact .k{font-size:11px;color:var(--ink-3);letter-spacing:.05em;}
+.fact .v{font-size:15px;color:var(--ink);}
+.fact .v.warn{color:#8A5C0E;}
+.fact .v.bad{color:var(--crimson);}
+
+.btn{font-size:12.5px;border:1px solid var(--line-2);background:#FBFDFC;color:var(--ink-2);padding:6px 13px;border-radius:5px;cursor:pointer;}
+.btn:hover{border-color:var(--jade);color:var(--jade);}
+.btn-primary{background:var(--jade);border-color:var(--jade);color:#F4FBF8;}
+.btn-primary:hover{background:#0B6A5F;border-color:#0B6A5F;color:#F4FBF8;}
+.btn-quiet{background:none;border-color:transparent;color:var(--jade);padding-left:6px;padding-right:6px;}
+.btn-quiet:hover{border-color:transparent;text-decoration:underline;}
+.controls{display:flex;gap:8px;}
+.iv-row{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12.5px;color:var(--ink-2);}
+.iv-row input{width:56px;font-family:var(--num);font-size:14px;border:1px solid var(--line-2);background:#FBFDFC;padding:4px 7px;border-radius:4px;text-align:right;color:var(--ink);}
+.iv-unit{color:var(--ink-3);}
+
+.cmdlog{list-style:none;margin:12px 0 0;padding:0;}
+.cmdlog li{display:flex;align-items:center;gap:7px;padding:5px 0;border-top:1px dashed var(--line);font-size:12px;color:var(--ink-2);}
+.cmdlog li:first-child{border-top:0;}
+.cmd-mark{width:13px;text-align:center;font-size:11px;}
+.cmdlog li.acked .cmd-mark{color:var(--jade);}
+.cmdlog li.timeout .cmd-mark{color:var(--amber);}
+.cmdlog li.failed .cmd-mark{color:var(--crimson);}
+.cmdlog li.timeout .cmd-state{color:var(--amber);}
+.cmdlog li.failed .cmd-state{color:var(--crimson);}
+.cmd-name{font-size:12.5px;color:var(--ink);}
+.cmd-state{margin-left:auto;font-size:11.5px;color:var(--ink-3);}
+.cmd-time{font-family:var(--num);font-size:11px;color:var(--ink-3);min-width:46px;text-align:right;}
+</style>
+</head>
+<body>
+<div class="deck">
+
+  <header class="sheet-head">
+    <div>
+      <h1 class="sheet-title">呼吸监护 · 上位机</h1>
+      <p class="sheet-sub">vital-cloud 照护端 · Qt 桌面客户端 UI 设计稿 v1 · 1280 × 800</p>
+    </div>
+  </header>
+
+  <div class="switcher">
+    <span class="switch-label">演示状态</span>
+    <button class="sw is-on" data-state="healthy" type="button">健康</button>
+    <button class="sw" data-state="warning" type="button">警告</button>
+    <button class="sw" data-state="danger" type="button">危险</button>
+    <button class="sw" data-state="fingeroff" type="button">未佩戴</button>
+    <button class="sw" data-state="stale" type="button">失联</button>
+    <span class="switch-hint">同一个窗口的五种状态，点一下切换</span>
+  </div>
+
+  <div class="stage">
+    <div class="window" id="win">
+
+      <header class="appbar">
+        <div class="brand">
+          <span class="brand-name">呼吸监护</span>
+          <span class="brand-sub">vital-cloud · 上位机</span>
+        </div>
+        <div class="devpick">
+          <span class="devpick-id">device001</span>
+          <span class="devpick-caret">▾</span>
+        </div>
+        <div class="appbar-right">
+          <span class="cloud-ok">云端已连接</span>
+          <span class="cloud-addr">127.0.0.1:8080</span>
+        </div>
+      </header>
+
+      <section class="hero s-healthy" id="hero">
+        <div class="hero-left">
+          <span class="hero-tag">患者状态</span>
+          <span class="hero-state" id="heroState">健康</span>
+          <span class="hero-note" id="heroNote">没有未确认的预警</span>
+        </div>
+        <div class="hero-facts" id="heroFacts"></div>
+        <svg class="hero-wave" id="heroWave" viewBox="0 0 1280 32" preserveAspectRatio="none" aria-hidden="true"><g id="waveG"></g></svg>
+      </section>
+
+      <div class="main">
+        <section class="left">
+          <div class="vitals" id="vitals"></div>
+
+          <section class="trend">
+            <header class="trend-head">
+              <h2 class="sec-title">最近 10 分钟</h2>
+              <div class="tabs">
+                <button class="tab on" type="button">血氧</button>
+                <button class="tab" type="button">心率</button>
+                <button class="tab" type="button">体温</button>
+                <button class="tab" type="button">呼吸</button>
+              </div>
+              <span class="trend-meta" id="trendMeta"></span>
+            </header>
+            <svg id="chart" viewBox="0 0 800 190" role="img" aria-label="最近 10 分钟血氧趋势"></svg>
+          </section>
+        </section>
+
+        <aside class="right">
+          <section class="block">
+            <header class="block-head"><h2 class="sec-title">预警</h2><span class="block-note" id="alertNote">0 条待确认</span></header>
+            <div id="alertBox"></div>
+            <p class="acked-note" id="ackedNote"></p>
+          </section>
+
+          <section class="block">
+            <header class="block-head"><h2 class="sec-title">设备</h2><span class="block-note">device001</span></header>
+            <dl class="facts" id="devFacts"></dl>
+          </section>
+
+          <section class="block">
+            <header class="block-head"><h2 class="sec-title">设备控制</h2><span class="block-note">经云端 → MQTT → 设备回执</span></header>
+            <div class="controls">
+              <button class="btn btn-primary" type="button">立即采样</button>
+              <button class="btn" type="button">检测连接</button>
+            </div>
+            <div class="iv-row">
+              <label for="ivInput">采样间隔</label>
+              <input id="ivInput" type="number" min="1" max="3600" value="1">
+              <span class="iv-unit">秒</span>
+              <button class="btn btn-quiet" type="button">设定</button>
+            </div>
+            <ul class="cmdlog" id="cmdLog"></ul>
+          </section>
+        </aside>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  var VITALS = [
+    { key:'spo2', name:'血氧饱和度', code:'SpO₂', unit:'%',    dec:0, lo:94.1, hi:98.9, min:85, max:100 },
+    { key:'hr',   name:'心率',       code:'HR',   unit:'bpm',  dec:0, lo:62,   hi:86,   min:40, max:120 },
+    { key:'temp', name:'体温',       code:'Temp', unit:'℃',   dec:1, lo:35.6, hi:37.4, min:35, max:40 },
+    { key:'resp', name:'呼吸',       code:'Resp', unit:'次/分', dec:0, lo:9,   hi:21,   min:5,  max:30 }
+  ];
+
+  var FACTS_NORMAL = [['连接','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','1 秒前']];
+
+  var STATES = {
+    healthy: {
+      heroCls:'s-healthy', word:'健康', note:'没有未确认的预警',
+      facts:FACTS_NORMAL,
+      vitals:{ spo2:97, hr:76, temp:36.6, resp:15 },
+      alert:null, alertNote:'0 条待确认', ackedNote:'已确认：11:32 血氧偏低（2 级）',
+      device:[['在线','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','1 秒前'],['采样间隔','1 秒'],['检修提示','无']],
+      cmds:[{n:'检测连接',s:'设备已确认',c:'acked',t:'11:41:23'},{n:'立即采样',s:'设备已确认',c:'acked',t:'11:41:05'}]
+    },
+    warning: {
+      heroCls:'s-warning', word:'警告', note:'1 条未确认预警 · 血氧偏低',
+      facts:FACTS_NORMAL,
+      vitals:{ spo2:93, hr:82, temp:36.8, resp:16 },
+      alert:{ lvl:'2 级 · 警告', lvlCls:'', time:'11:45:12',
+              msg:'血氧饱和度 93% 低于个人动态阈值下限 94.1%（基线 96.5%，波动度 0.8，连续 4 次采样）' },
+      alertNote:'1 条待确认', ackedNote:'已确认：11:32 血氧偏低（2 级）',
+      device:[['在线','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','1 秒前'],['采样间隔','1 秒'],['检修提示','无']],
+      cmds:[{n:'检测连接',s:'设备已确认',c:'acked',t:'11:41:23'},{n:'立即采样',s:'设备已确认',c:'acked',t:'11:41:05'}]
+    },
+    danger: {
+      heroCls:'s-danger', word:'危险', note:'1 条未确认预警 · 血氧低于红线',
+      facts:FACTS_NORMAL,
+      vitals:{ spo2:88, hr:84, temp:37.0, resp:18 },
+      alert:{ lvl:'3 级 · 严重', lvlCls:'l3', time:'11:45:40',
+              msg:'血氧饱和度 88% 低于绝对红线 88%（静息状态，连续 3 次采样）' },
+      alertNote:'1 条待确认', ackedNote:'已确认：11:32 血氧偏低（2 级）',
+      device:[['在线','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','1 秒前'],['采样间隔','1 秒'],['检修提示','无']],
+      cmds:[{n:'检测连接',s:'设备已确认',c:'acked',t:'11:41:23'},{n:'立即采样',s:'设备已确认',c:'acked',t:'11:41:05'}]
+    },
+    fingeroff: {
+      heroCls:'s-healthy', word:'健康', note:'设备未佩戴，已暂停采样',
+      facts:[['连接','在线'],['佩戴','未佩戴','warn'],['电量','90%'],['最后数据','12 秒前']],
+      vitals:{ spo2:96, hr:74, temp:36.6, resp:15 },
+      alert:null, alertNote:'0 条待确认', ackedNote:'已确认：11:32 血氧偏低（2 级）',
+      device:[['在线','在线'],['佩戴','未佩戴','warn'],['电量','90%'],['最后数据','12 秒前'],['采样间隔','1 秒'],['检修提示','无']],
+      cmds:[{n:'检测连接',s:'设备已确认',c:'acked',t:'11:41:23'},{n:'立即采样',s:'设备已确认',c:'acked',t:'11:41:05'}]
+    },
+    stale: {
+      heroCls:'s-healthy', word:'健康', note:'设备 42 秒没有数据，可能需要检修',
+      facts:[['连接','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','42 秒前','bad']],
+      vitals:{ spo2:97, hr:76, temp:36.6, resp:15 },
+      alert:null, alertNote:'0 条待确认', ackedNote:'已确认：11:32 血氧偏低（2 级）',
+      device:[['在线','在线'],['佩戴','佩戴中'],['电量','92%'],['最后数据','42 秒前','bad'],['采样间隔','1 秒'],['检修提示','需要检修','bad']],
+      cmds:[{n:'检测连接',s:'超时未确认',c:'timeout',t:'11:45:51'},{n:'立即采样',s:'设备已确认',c:'acked',t:'11:41:05'}]
+    }
+  };
+
+  function $(id){ return document.getElementById(id); }
+
+  function fmt(cfg, v){
+    return cfg.dec ? Number(v).toFixed(1) : String(v);
+  }
+
+  function renderFacts(host, facts, asDl){
+    host.innerHTML = '';
+    facts.forEach(function(f){
+      var d = document.createElement('div');
+      d.className = asDl ? 'fact' : 'hf';
+      var k = document.createElement(asDl ? 'dt' : 'span');
+      k.className = 'k'; k.textContent = f[0];
+      var v = document.createElement(asDl ? 'dd' : 'span');
+      v.className = 'v' + (f[2] ? ' ' + f[2] : '');
+      v.textContent = f[1];
+      d.appendChild(k); d.appendChild(v);
+      host.appendChild(d);
+    });
+  }
+
+  function buildVitals(){
+    var box = $('vitals');
+    VITALS.forEach(function(v){
+      var el = document.createElement('div');
+      el.className = 'vital';
+      el.dataset.key = v.key;
+      el.innerHTML =
+        '<div class="vital-head"><span class="vital-name">' + v.name + '</span><span class="vital-code">' + v.code + '</span></div>' +
+        '<div class="vital-num"><span class="val"></span><span class="unit">' + v.unit + '</span></div>' +
+        '<div class="ruler"><div class="ruler-track"></div><div class="ruler-band"></div><div class="ruler-dot"></div></div>' +
+        '<div class="ruler-bounds"><span>' + v.lo + '</span><span class="cap">个人阈值</span><span>' + v.hi + '</span></div>';
+      box.appendChild(el);
+    });
+  }
+
+  function renderAlert(st){
+    var box = $('alertBox');
+    if (!st.alert){
+      box.innerHTML = '<p class="alert-empty">没有待确认的预警。</p>';
+      return;
+    }
+    var a = st.alert;
+    box.innerHTML =
+      '<article class="alert ' + (a.lvlCls || '') + '">' +
+        '<div class="alert-top"><span class="lvl ' + (a.lvlCls || '') + '">' + a.lvl + '</span><span class="alert-time">' + a.time + '</span></div>' +
+        '<p class="alert-msg">' + a.msg + '</p>' +
+        '<button class="btn btn-ack" type="button">确认预警</button>' +
+      '</article>';
+  }
+
+  function renderCmds(cmds){
+    var ul = $('cmdLog');
+    ul.innerHTML = '';
+    cmds.forEach(function(c){
+      var mark = c.c === 'acked' ? '✓' : c.c === 'timeout' ? '!' : c.c === 'failed' ? '✕' : '…';
+      var li = document.createElement('li');
+      li.className = c.c;
+      li.innerHTML = '<span class="cmd-mark">' + mark + '</span><span class="cmd-name">' + c.n + '</span>' +
+                     '<span class="cmd-state">' + c.s + '</span><span class="cmd-time">' + c.t + '</span>';
+      ul.appendChild(li);
+    });
+  }
+
+  /* ---- 10 分钟趋势（示意图，按当前 spo2 收尾） ---- */
+  function drawChart(st){
+    var svg = $('chart');
+    var W = 800, x0 = 42, x1 = 790, y0 = 12, y1 = 156;
+    var min = 86, max = 100;
+    var Y = function(v){ return y1 - (v - min) / (max - min) * (y1 - y0); };
+    var N = 120;
+    var end = st.vitals.spo2;
+    var seed = 7;
+    function rnd(){ seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    var vals = [];
+    for (var i = 0; i < N; i++){
+      var t = i / (N - 1);
+      var v = 96.6 + Math.sin(i * 0.27) * 0.28 + Math.sin(i * 0.11) * 0.38 + (rnd() - 0.5) * 0.22;
+      var blend = t < 0.64 ? 0 : Math.pow((t - 0.64) / 0.36, 1.7);
+      v = v * (1 - blend) + end * blend;
+      if (i === N - 1) v = end;
+      vals.push(v);
+    }
+    var X = function(i){ return x0 + i / (N - 1) * (x1 - x0); };
+    var dLine = '';
+    for (var j = 0; j < N; j++){
+      dLine += (j ? ' L ' : 'M ') + X(j).toFixed(1) + ' ' + Y(vals[j]).toFixed(1);
+    }
+    var dArea = dLine + ' L ' + x1 + ' ' + y1 + ' L ' + x0 + ' ' + y1 + ' Z';
+
+    var spo = VITALS[0], lo = spo.lo, hi = spo.hi;
+    var g = '';
+    [88, 90, 92, 94, 96, 98, 100].forEach(function(tk){
+      if (tk < min || tk > max) return;
+      g += '<line x1="' + x0 + '" y1="' + Y(tk).toFixed(1) + '" x2="' + x1 + '" y2="' + Y(tk).toFixed(1) + '" stroke="#D9E4DF" stroke-width="1"/>';
+      g += '<text x="' + (x0 - 8) + '" y="' + (Y(tk) + 3.5).toFixed(1) + '" text-anchor="end" class="ax">' + tk + '</text>';
+    });
+    for (var m = 0; m <= 10; m++){
+      var xx = x0 + m / 10 * (x1 - x0);
+      g += '<line x1="' + xx.toFixed(1) + '" y1="' + y0 + '" x2="' + xx.toFixed(1) + '" y2="' + y1 + '" stroke="#E2EBE6" stroke-width="1"/>';
+    }
+    g += '<rect x="' + x0 + '" y="' + Y(hi).toFixed(1) + '" width="' + (x1 - x0) + '" height="' + (Y(lo) - Y(hi)).toFixed(1) + '" fill="rgba(14,122,108,.10)"/>';
+    g += '<line x1="' + x0 + '" y1="' + Y(lo).toFixed(1) + '" x2="' + x1 + '" y2="' + Y(lo).toFixed(1) + '" stroke="rgba(14,122,108,.55)" stroke-dasharray="4 4" stroke-width="1"/>';
+    g += '<line x1="' + x0 + '" y1="' + Y(hi).toFixed(1) + '" x2="' + x1 + '" y2="' + Y(hi).toFixed(1) + '" stroke="rgba(14,122,108,.55)" stroke-dasharray="4 4" stroke-width="1"/>';
+    g += '<path d="' + dArea + '" fill="rgba(14,122,108,.07)"/>';
+    g += '<path d="' + dLine + '" fill="none" stroke="#0E7A6C" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+    g += '<circle cx="' + X(N - 1).toFixed(1) + '" cy="' + Y(end).toFixed(1) + '" r="4.5" fill="#0E7A6C" stroke="#EDF2EE" stroke-width="2"/>';
+    g += '<text x="' + x0 + '" y="180" class="ax">10 分钟前</text>';
+    g += '<text x="' + ((x0 + x1) / 2) + '" y="180" text-anchor="middle" class="ax">5 分钟前</text>';
+    g += '<text x="' + x1 + '" y="180" text-anchor="end" class="ax">现在</text>';
+    svg.innerHTML = g;
+
+    $('trendMeta').textContent = '虚线之间 = 个人阈值带 ' + lo + ' – ' + hi + '，圆点 = 当前值';
+  }
+
+  function applyState(key){
+    var st = STATES[key];
+
+    document.querySelectorAll('.sw').forEach(function(b){
+      b.classList.toggle('is-on', b.dataset.state === key);
+    });
+
+    $('hero').className = 'hero ' + st.heroCls;
+    $('heroState').textContent = st.word;
+    $('heroNote').textContent = st.note;
+    $('hero').style.setProperty('--wave-dur', (60 / st.vitals.resp) + 's');
+
+    renderFacts($('heroFacts'), st.facts, false);
+
+    document.querySelectorAll('.vital').forEach(function(v){
+      var cfg = null;
+      VITALS.forEach(function(x){ if (x.key === v.dataset.key) cfg = x; });
+      var val = st.vitals[cfg.key];
+      v.querySelector('.val').textContent = fmt(cfg, val);
+      var pos = function(x){ return ((x - cfg.min) / (cfg.max - cfg.min)) * 100; };
+      v.querySelector('.ruler-band').style.left = pos(cfg.lo) + '%';
+      v.querySelector('.ruler-band').style.width = (pos(cfg.hi) - pos(cfg.lo)) + '%';
+      v.querySelector('.ruler-dot').style.left = pos(val) + '%';
+      var out = val < cfg.lo || val > cfg.hi;
+      var tone = out ? (st.heroCls === 's-danger' ? 'bad' : 'warn') : '';
+      v.querySelector('.ruler-dot').className = 'ruler-dot ' + tone;
+      v.querySelector('.vital-num').className = 'vital-num ' + tone;
+    });
+
+    renderAlert(st);
+    $('alertNote').textContent = st.alertNote;
+    $('ackedNote').textContent = st.ackedNote || '';
+    renderFacts($('devFacts'), st.device, true);
+    renderCmds(st.cmds);
+
+    drawChart(st);
+  }
+
+  function buildWave(){
+    var g = $('waveG');
+    var W = 1280, P = 320, amp = 5, mid = 17;
+    var d = '';
+    for (var xx = -P * 2; xx <= W + P * 2; xx += 4){
+      var yy = mid + Math.sin(xx / P * 2 * Math.PI) * amp;
+      d += (xx === -P * 2 ? 'M' : 'L') + xx + ' ' + yy.toFixed(2);
+    }
+    var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', d);
+    g.appendChild(p);
+  }
+
+  function fit(){
+    var stage = document.querySelector('.stage');
+    var win = $('win');
+    var s = Math.min(1, stage.clientWidth / 1280);
+    win.style.transform = 'scale(' + s + ')';
+    stage.style.height = (win.offsetHeight * s) + 'px';
+  }
+
+  buildVitals();
+  buildWave();
+
+  document.querySelectorAll('.sw').forEach(function(b){
+    b.addEventListener('click', function(){ applyState(b.dataset.state); fit(); });
+  });
+
+  applyState('healthy');
+  fit();
+  window.addEventListener('resize', fit);
+  window.addEventListener('load', fit);
+})();
+</script>
+</body>
+</html>
+
+<!-- rev2 -->
