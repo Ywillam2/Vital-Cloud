@@ -282,13 +282,13 @@ int main(int argc, char *argv[])
                                                .toObject()
                                                .value(QStringLiteral("interval"))
                                                .toInt();
-                             if (v >= 2 && v <= 3600) {
+                             if (v >= 1 && v <= 3600) {
                                  intervalSec = v;
                                  pubTimer.setInterval(v * 1000);
                                  publishAck(cmdId, true,
                                             QStringLiteral("上报间隔已改为 %1 秒（仅本次通电有效）").arg(v));
                              } else {
-                                 publishAck(cmdId, false, QStringLiteral("interval 超出 2~3600 秒，拒绝执行"));
+                                 publishAck(cmdId, false, QStringLiteral("interval 超出 1~3600 秒，拒绝执行"));
                              }
                          } else if (type == QLatin1String("report_now")) {
                              publishSample();

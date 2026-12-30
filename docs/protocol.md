@@ -136,7 +136,7 @@
 |---|---|
 | `cmdId` | 指令编号（UUID），回执必须原样带回 |
 | `type` | `set_interval` / `report_now` / `ping` |
-| `params` | 参数对象：`set_interval` 为 `{"interval":30}`（2~3600 秒），其余为 `{}` |
+| `params` | 参数对象：`set_interval` 为 `{"interval":30}`（1~3600 秒），其余为 `{}` |
 | `issuedAt` | 下发时间，Unix 秒 |
 | `expireAt` | 过期时间，Unix 秒；设备收到时已过期就不执行（回 `failed`） |
 
@@ -161,7 +161,7 @@
 
 | 接口 | 说明 |
 |---|---|
-| `POST /api/cmd?device=device001&type=set_interval&interval=30` | 下发指令（`type` 白名单：set_interval / report_now / ping；set_interval 必须带 interval=2~3600）。成功返回 `{ok:true, command:{...}}` |
+| `POST /api/cmd?device=device001&type=set_interval&interval=30` | 下发指令（`type` 白名单：set_interval / report_now / ping；set_interval 必须带 interval=1~3600）。成功返回 `{ok:true, command:{...}}` |
 | `GET /api/cmd?id=...` | 查一条指令的当前状态（`status` / `statusText` / `result` …） |
 | `GET /api/cmds?device=device001&limit=20` | 最近指令记录（不传 device = 所有设备） |
 

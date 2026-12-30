@@ -94,12 +94,12 @@ static void handleCommand(const char* topic, const char* payload, int len) {
   }
 
   long v = strtol(colon + 1, nullptr, 10);
-  if (v >= 2 && v <= 3600) {
+  if (v >= 1 && v <= 3600) {
     g_intervalSec = (uint32_t)v;
     Serial.printf("[下行] 上报间隔已改为 %lu 秒（仅本次通电有效，重新上电回到 %d 秒）\n",
                   (unsigned long)g_intervalSec, PUBLISH_INTERVAL_SEC);
   } else {
-    Serial.println("[下行] interval 超出 [2, 3600] 秒，忽略");
+    Serial.println("[下行] interval 超出 [1, 3600] 秒，忽略");
   }
 }
 

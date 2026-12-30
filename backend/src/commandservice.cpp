@@ -41,8 +41,8 @@ bool CommandService::submit(const QString &deviceId, const QString &type, const 
             query.queryItemValue(QStringLiteral("interval"), QUrl::FullyDecoded).trimmed();
         bool ok = false;
         const int interval = intervalText.toInt(&ok);
-        if (intervalText.isEmpty() || !ok || interval < 2 || interval > 3600)
-            return fail(400, QStringLiteral("set_interval 需要 interval 参数，取值 2~3600 的整数（秒）"));
+        if (intervalText.isEmpty() || !ok || interval < 1 || interval > 3600)
+            return fail(400, QStringLiteral("set_interval 需要 interval 参数，取值 1~3600 的整数（秒）"));
         params.insert(QStringLiteral("interval"), interval);
     } else if (type == QLatin1String("report_now") || type == QLatin1String("ping")) {
         // 这两条没有参数

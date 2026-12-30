@@ -279,7 +279,7 @@ curl.exe "http://127.0.0.1:8080/api/vital/latest?device=device001"
 | `GET /api/baseline` | `device` 可省（不传=所有设备） | 个体化基线：样本数、中心、波动度、上下限、`personalized` 是否已启用个体化阈值 |
 | `GET /api/alerts` | `device` 可省，`limit`（默认 50，最大 500） | 预警事件列表（按时间倒序），每条带 `level`/`levelText`、`message` 解释、`acknowledged` 等 |
 | `POST /api/alerts/ack` | `id` 必填（查询串，如 `?id=1`） | 确认（标记已读）一条预警；返回 `{ok, id, alreadyAcknowledged}` |
-| `POST /api/cmd` | `device`、`type` 必填（查询串）；`set_interval` 还要 `interval`（2~3600） | 云端下发指令（v0.9）：返回 `{ok, command:{cmdId, status, ...}}`；白名单 `set_interval` / `report_now` / `ping` |
+| `POST /api/cmd` | `device`、`type` 必填（查询串）；`set_interval` 还要 `interval`（1~3600） | 云端下发指令（v0.9）：返回 `{ok, command:{cmdId, status, ...}}`；白名单 `set_interval` / `report_now` / `ping` |
 | `GET /api/cmd` | `id` 必填 | 单条指令当前状态：`status`（sent / acked / failed / timeout）、`statusText`、`result` 等，v0.9 |
 | `GET /api/cmds` | `device` 可省，`limit`（默认 20，最大 200） | 最近指令记录（按时间倒序），v0.9 |
 
