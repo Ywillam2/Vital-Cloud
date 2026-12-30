@@ -26,6 +26,7 @@
 - `vital-cloud`：订阅 MQTT → 解析校验 → 写 MySQL；不合格的报文进 `vital_reject` 留底
 - **个体化基线 + 预警引擎**（v0.2 起，v0.4 升级为 EWMA）：每 30 秒按近 `windowHours`（默认 360 小时 = 15 天，优先用小时汇总桶）的数据算一次「EWMA 中心 ± kSigma×波动度」的个人阈值（波动度 = 1.4826×MAD，冷启动期与人群先验加权混合），逐条判定并生成带解释的预警，写 `alert_event`，发布到 `alert/{deviceId}/notify`，详见 `docs/alert-engine.md`
 - **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
+- **照护端上位机（`desktop/`，Qt Quick 初稿）**：QML 桌面窗口（设计稿 `docs/design/上位机UI设计-v1.html`）；2 秒轮询云端 HTTP：状态带（健康/警告/危险）、四个读数 + 个人阈值刻度带、10 分钟趋势、预警确认、设备/设备控制（立即采样 / 检测连接 / 改采样间隔）
 - **v0.7 联合判定**（`alert.risk.enabled=true`）：静息门控 → 方向感知单侧 Z（SpO2 只看低侧，其余只看高侧）→ 多参数联合 R_k → 波动度失稳 V_k → L-of-Q 门控；`alert_event` 新增 `trigger_rule` / `risk_score` / `z_score` / `vol_ratio`，`/api/alerts` 与看板预警页同步显示
 - **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列（5 个种子 × 标准 / 亚临床两个场景），对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（终版：方向感知单侧 Z 把误报 4.49 → 0.15 时段/人天、富集 64 倍；亚临床场景下 R_k 把检出 85.8% → 90.0%；择优参数已写回 config：kJoint 1.5、gammaV 1.2、gate 4/5）
 - 17 个 HTTP 接口（14 个 GET 查询 + 3 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
@@ -74,6 +75,7 @@ vital-cloud/
 ├─ firmware/                ★ 设备端固件（ESP32-S3 · Arduino 工程，见 firmware/esp32s3_vital/README.md）
 │   └─ esp32s3_vital/           WiFi 接入 + SNTP 对时 + 本地清洗 + 断网缓存补发 + MQTT 上报(QoS1) + LWT 在线状态
 ├─ web/                      ★ 照护端网页看板（零依赖，双击 web/index.html 打开；见 web/README.md）
+├─ desktop/                  ★ 照护端上位机（Qt Quick / QML 桌面客户端初稿；见 desktop/README.md）
 ├─ tools/eval/               ★ 判定规则离线对照实验（Python + numpy，带真值标签的仿真队列；cpp_replay/ 用真实 C++ 引擎回放同一队列；见 tools/eval/README.md）
 └─ docs/
     ├─ protocol.md           MQTT 主题 / 报文格式 / 校验规则 / 表结构 / 预警下发报文
