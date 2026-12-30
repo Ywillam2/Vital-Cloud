@@ -1,4 +1,4 @@
-# 数据协议（v0.2）
+# 数据协议（v0.9）
 
 这份文档是**设备端固件**和**云端**之间的约定。板子到手写固件时，照这份来；用模拟器 `vital-sim` 也是发同样格式。
 
@@ -8,7 +8,9 @@
 |---|---|---|---|
 | `vital/{deviceId}/up` | 设备 → 云端 | 设备发布；后端订阅 `vital/+/up` | **已实现** |
 | `vital/{deviceId}/status` | 设备 → 云端 | 设备在线状态（online / offline）；后端订阅 `vital/+/status` 更新 `device.online` | **已实现（v0.5）** |
-| `cmd/{deviceId}/#` | 云端 → 设备 | 下行配置（采样间隔等） | 预留 |
+| `vital/{deviceId}/quality` | 设备 → 云端 | 设备硬件状态（ok / finger_off / sensor_fault）；后端订阅 `vital/+/quality` 写 `device.hw_state` | **已实现（v0.9）** |
+| `cmd/{deviceId}/req` | 云端 → 设备 | 云端下发指令（set_interval / report_now / ping）；后端发布，设备订阅 | **已实现（v0.9）** |
+| `cmd/{deviceId}/ack` | 设备 → 云端 | 设备执行回执；后端订阅 `cmd/+/ack` 更新 `device_command.status` | **已实现（v0.9）** |
 | `alert/{deviceId}/notify` | 云端 → 用户 | 预警推送；后端由 AlertNotifier 发布 | **已实现（v0.2）** |
 
 `deviceId` 规则：字母、数字、下划线、连字符，长度 1~32，例如 `device001`、`home-01`。
@@ -78,6 +80,7 @@
 | `vital_reject` | 被拒收的报文留底 | `device_id`、`topic`、`payload`、`reason`、`received_at` |
 | `device_baseline` | 个体化动态基线（定时分析产出，每设备每指标一行） | `device_id`+`metric` PK、`sample_count`、`center`、`spread`、`low_limit`、`high_limit`、`personalized`、`updated_at` |
 | `alert_event` | 预警事件（v0.2 起由预警引擎写入） | `device_id`、`ts`、`alert_type`、`metric`、`direction`、`level`、`value`、`threshold`、`baseline_center`、`baseline_spread`、`personalized`、`consecutive_count`、`message`、`acknowledged` |
+| `device_command` | 云端下发的控制指令与设备回执（v0.9） | `cmd_id` PK、`device_id`、`type`、`params`、`status`（sent / acked / failed / timeout）、`issued_at`、`sent_at`、`acked_at`、`result` |
 
 `ts` 存的是设备上报的 Unix 秒（`BIGINT`），`received_at` 是服务端时间（`DATETIME(3)`）。用 epoch 秒而不是 `DATETIME` 存设备时间，是为了不牵扯时区，将来换时序库也平滑。
 
@@ -108,7 +111,73 @@
 
 生成规则（基线算法、分级、持续确认、冷却）见 `docs/alert-engine.md`。
 
-## 6. 给设备端固件的对接要点（板子到手后）
+## 6. 设备硬件状态（`vital/{deviceId}/quality`，v0.9）
+
+**状态**，不是事件：设备只在硬件状态**变化**时发一条（别每个采样都刷）。QoS 1，建议 retain=true。
+
+| 字段 | 说明 |
+|---|---|
+| `state` | `ok` 正常 / `finger_off` 手指脱落（未佩戴）/ `sensor_fault` 传感器故障 |
+| `ts` | 设备时间，Unix 秒（可省，省了用云端收到的时间） |
+
+示例：`{"state":"finger_off","ts":1767000000}`
+
+云端收到后写 `device.hw_state / hw_state_ts / hw_state_at`，打日志 `[硬件状态] 设备=device001 状态=finger_off（未佩戴）`；
+`/api/devices` 里能看到 `hwState / hwStateTs / hwStateAt`。硬件状态**不参与判定**（封板的预警逻辑不动），它负责回答“数据为什么不可信”。
+
+## 7. 云端指令（`cmd/{deviceId}/req` → `cmd/{deviceId}/ack`，v0.9）
+
+链路：客户端 `POST /api/cmd` → 云端校验 + 写 `device_command`（`status=sent`）→ 发 `cmd/{deviceId}/req`（QoS 1，**不 retain**）
+→ 设备执行 → 发 `cmd/{deviceId}/ack` → 云端改 `status` 为 `acked` / `failed`；超过 `command.timeoutSec`（默认 15 秒）没回执 → `timeout`。
+
+**req 载荷**（云端 → 设备）：
+
+| 字段 | 说明 |
+|---|---|
+| `cmdId` | 指令编号（UUID），回执必须原样带回 |
+| `type` | `set_interval` / `report_now` / `ping` |
+| `params` | 参数对象：`set_interval` 为 `{"interval":30}`（2~3600 秒），其余为 `{}` |
+| `issuedAt` | 下发时间，Unix 秒 |
+| `expireAt` | 过期时间，Unix 秒；设备收到时已过期就不执行（回 `failed`） |
+
+示例：`{"cmdId":"6f1c...","type":"set_interval","params":{"interval":30},"issuedAt":1767000000,"expireAt":1767000015}`
+
+**ack 载荷**（设备 → 云端）：
+
+| 字段 | 说明 |
+|---|---|
+| `cmdId` | 原样带回 |
+| `status` | `ok` 执行成功 / `failed` 拒绝或执行失败 |
+| `detail` | 说明文字（可省） |
+| `state` | 可选：设备回报的当前状态，如 `{"interval":30}` |
+| `ts` | 设备时间，Unix 秒 |
+
+示例：`{"cmdId":"6f1c...","status":"ok","detail":"上报间隔已改为 30 秒","state":{"interval":30},"ts":1767000001}`
+
+设备端要求：**按 `cmdId` 幂等**（QoS 1 可能重投，同 cmdId 重复收到就再回一次 ack，别重复执行）；过期指令不执行。
+`device_command.status`：`sent` 已下发等回执 / `acked` 设备已确认 / `failed` 设备执行失败 / `timeout` 超时未确认。
+
+**HTTP 接口（v0.9）**：
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/cmd?device=device001&type=set_interval&interval=30` | 下发指令（`type` 白名单：set_interval / report_now / ping；set_interval 必须带 interval=2~3600）。成功返回 `{ok:true, command:{...}}` |
+| `GET /api/cmd?id=...` | 查一条指令的当前状态（`status` / `statusText` / `result` …） |
+| `GET /api/cmds?device=device001&limit=20` | 最近指令记录（不传 device = 所有设备） |
+
+## 8. 设备状态字段（`/api/devices`，v0.9 新增）
+
+| 字段 | 说明 |
+|---|---|
+| `online` | 连接在线（来自 `vital/{id}/status`：上线状态 + LWT 遗嘱离线） |
+| `hwState` / `hwStateTs` / `hwStateAt` | 设备硬件状态（来自 `vital/{id}/quality`），NULL = 从未上报 |
+| `dataAgeSec` | 距今最近一条有效数据多少秒（NULL = 从没收到过数据） |
+| `stale` | 云端看门狗：`dataAgeSec > watchdog.timeoutSec`（默认 30 秒 = 3 个 10 秒采样周期）→ 失联，需要检修。**和 `online` 是两回事**：LWT 看连接断没断，看门狗看“连着但没数据” |
+| `health` / `healthText` | 三档健康状态：`healthy` 健康 / `warning` 警告 / `danger` 危险。由该设备**未确认**预警的最高等级派生：3 级 → danger；1/2 级（提示/警告）→ warning；没有未确认预警 → healthy |
+
+响应顶层带 `onlineWindowSec` 和 `watchdogTimeoutSec`，客户端不用猜阈值。
+
+## 9. 给设备端固件的对接要点（板子到手后）
 
 1. **先对时**：ESP8266/ESP32 用 SNTP 拿 Unix 秒再填 `ts`；没对时之前发的数据 ts 会是 1970 年，会被云端拒收。
 2. **主题写死**：`vital/<你的设备号>/up`，设备号与烧录时写的账号一致。
@@ -116,3 +185,4 @@
 4. **断网缓存补发**：断网时把报文（含原 `ts`）存在本地环形缓冲，重连后原样补发；云端靠 `(device_id, ts)` 唯一键自动去重，不会重复入库。
 5. **先别急着烧录**：先用 MQTTX 往 `vital/device001/up` 手动发一条第 2 节的示例 JSON，云端 `[入库]` 了再调固件。
 6. **clientId**：真机用 `deviceId` 本身即可；不要和云端后端（`vital-cloud-backend`）或模拟器的 clientId 冲突。
+7. **指令回执（v0.9）**：设备只订阅 `cmd/<deviceId>/req`（别订阅 `cmd/<deviceId>/#`，否则自己发的 ack 也会收到）；收到 req 执行后发 `cmd/<deviceId>/ack`；`cmdId` 去重，过期不执行。

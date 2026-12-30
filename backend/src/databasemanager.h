@@ -41,12 +41,20 @@ public:
     bool touchDevice(const QString &deviceId, qint64 ts, QString *error);
 
     // ---------- 查询接口（返回 JSON 形态，直接给 HTTP 层用） ----------
-    // 设备列表：[{deviceId, displayName, lastSeenTs, lastSeenAt, statusUpdatedAt, online}]
-    bool queryDevices(int onlineWindowSec, QJsonArray &rows, QString *error);
+    // 设备列表：[{deviceId, displayName, lastSeenTs, lastSeenAt, statusUpdatedAt, online,
+    //            hwState, hwStateTs, hwStateAt, dataAgeSec, stale}]
+    //   stale = 最近 dataTimeoutSec 秒内没有收到有效数据（看门狗口径，和 LWT 的 online 是两回事）
+    bool queryDevices(int onlineWindowSec, int dataTimeoutSec, QJsonArray &rows, QString *error);
     // 设备在线状态（由 MQTT 状态主题 vital/{deviceId}/status 维护）；设备不存在时自动建一行
     bool setDeviceOnline(const QString &deviceId, bool online, QString *error);
     // 修改设备备注名；found=false 表示设备不存在
     bool renameDevice(const QString &deviceId, const QString &displayName, bool &found, QString *error);
+    // v0.9 设备硬件状态（vital/{deviceId}/quality）：ok / finger_off / sensor_fault；设备不存在时自动建一行
+    bool setDeviceHwState(const QString &deviceId, const QString &state, qint64 ts, QString *error);
+    // v0.9 读该设备最近一次硬件状态（未上报过则 state 为空串）
+    bool queryDeviceHwState(const QString &deviceId, QString &state, QString *error);
+    // 设备是否已登记（POST /api/cmd 校验用）
+    bool deviceExists(const QString &deviceId, bool &exists, QString *error);
     // 最近被拒收的报文（deviceId 为空=所有设备）
     bool queryRejects(const QString &deviceId, int limit, QJsonArray &rows, QString *error);
     // 最近 hours 小时按拒收原因汇总：[{reason, count}]
@@ -102,6 +110,21 @@ public:
     bool queryAlerts(const QString &deviceId, int limit, QJsonArray &rows, QString *error);
     // 确认（已读）某条预警；found=false 表示 id 不存在
     bool acknowledgeAlert(qint64 id, bool &found, bool &alreadyAcknowledged, QString *error);
+
+    // ---------- 控制指令（v0.9：云端 → 设备，cmd/{id}/req 与 cmd/{id}/ack） ----------
+    // 记录一条已下发的指令（status='sent'，sent_at=NOW(3)）
+    bool insertCommand(const QString &cmdId, const QString &deviceId, const QString &type,
+                       const QString &paramsJson, QString *error);
+    // 设备回执：ok=true → acked，false → failed；同时写 acked_at 与 result
+    bool applyCommandAck(const QString &cmdId, bool ok, const QString &result, QString *error);
+    // 超时：只把仍是 sent 的指令标成 timeout（已 acked/failed 的不动）
+    bool applyCommandTimeout(const QString &cmdId, const QString &result, QString *error);
+    // 查一条指令当前状态（超时检查用）；found=false 表示 cmdId 不存在
+    bool queryCommandStatus(const QString &cmdId, QString &status, bool &found, QString *error);
+    // 单条指令完整 JSON（GET /api/cmd?id=）
+    bool queryCommand(const QString &cmdId, QJsonObject &row, bool &found, QString *error);
+    // 某设备的指令记录（按 issued_at 倒序，最多 limit 条）
+    bool queryCommands(const QString &deviceId, int limit, QJsonArray &rows, QString *error);
 
 private:
     bool ensureOpen(QString *error);

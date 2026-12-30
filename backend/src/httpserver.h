@@ -7,6 +7,7 @@
 #include <QTcpServer>
 
 class DatabaseManager;
+class CommandService;
 class QTcpSocket;
 class QUrlQuery;
 
@@ -26,11 +27,15 @@ class QUrlQuery;
 //   GET  /api/rejects/stats?hours=24               （按原因汇总的拒收统计，v0.5）
 //   POST /api/device/rename?device=..&name=..      （改设备备注名，v0.5）
 //   GET  /api/export?device=..&from=&to=&limit=    （导出原始记录 CSV，v0.5）
+//   POST /api/cmd?device=..&type=set_interval&interval=30   （云端下发指令，v0.9）
+//   GET  /api/cmd?id=..                                      （单条指令状态，v0.9）
+//   GET  /api/cmds?device=..&limit=20                        （指令记录列表，v0.9）
 class HttpApiServer : public QObject
 {
     Q_OBJECT
 public:
-    HttpApiServer(DatabaseManager *db, int onlineWindowSec, QObject *parent = nullptr);
+    HttpApiServer(DatabaseManager *db, CommandService *commands, int onlineWindowSec,
+                  int watchdogTimeoutSec, QObject *parent = nullptr);
     ~HttpApiServer() override;
 
     bool listen(const QString &host, quint16 port, QString *error);
@@ -48,7 +53,9 @@ private:
     void sendEmpty(QTcpSocket *socket, int status);
 
     DatabaseManager *m_db = nullptr;
+    CommandService *m_commands = nullptr;
     int m_onlineWindowSec = 120;
+    int m_watchdogTimeoutSec = 30;   // v0.9 看门狗阈值：/api/devices 的 stale 用它算
     qint64 m_startedAtMs = 0;
     QTcpServer m_server;
     QHash<QTcpSocket *, QByteArray> m_buffers;   // 每个连接的请求缓冲（一个请求只读一次）

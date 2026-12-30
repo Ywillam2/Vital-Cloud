@@ -160,6 +160,8 @@ bool loadAppConfig(const QString &pathHint, AppConfig &out, QString *error)
         || !readString(mqtt, QStringLiteral("clientId"), cfg.mqtt.clientId, QStringLiteral("mqtt.clientId"), error)
         || !readString(mqtt, QStringLiteral("topicFilter"), cfg.mqtt.topicFilter, QStringLiteral("mqtt.topicFilter"), error)
         || !readString(mqtt, QStringLiteral("statusFilter"), cfg.mqtt.statusFilter, QStringLiteral("mqtt.statusFilter"), error)
+        || !readString(mqtt, QStringLiteral("ackFilter"), cfg.mqtt.ackFilter, QStringLiteral("mqtt.ackFilter"), error)
+        || !readString(mqtt, QStringLiteral("qualityFilter"), cfg.mqtt.qualityFilter, QStringLiteral("mqtt.qualityFilter"), error)
         || !readInt(mqtt, QStringLiteral("qos"), 0, 2, cfg.mqtt.qos, QStringLiteral("mqtt.qos"), error)
         || !readInt(mqtt, QStringLiteral("keepAliveSec"), 5, 3600, cfg.mqtt.keepAliveSec, QStringLiteral("mqtt.keepAliveSec"), error)) {
         return false;
@@ -302,11 +304,36 @@ bool loadAppConfig(const QString &pathHint, AppConfig &out, QString *error)
         return false;
     }
 
+    // ---------- command（v0.9 云端指令服务） ----------
+    const QJsonObject command = root.value(QStringLiteral("command")).toObject();
+    if (!readBool(command, QStringLiteral("enabled"), cfg.command.enabled,
+                  QStringLiteral("command.enabled"), error)
+        || !readInt(command, QStringLiteral("timeoutSec"), 1, 600, cfg.command.timeoutSec,
+                    QStringLiteral("command.timeoutSec"), error)) {
+        return false;
+    }
+
+    // ---------- watchdog（v0.9 数据超时看门狗：连着但不发数据也算失联） ----------
+    const QJsonObject watchdog = root.value(QStringLiteral("watchdog")).toObject();
+    if (!readBool(watchdog, QStringLiteral("enabled"), cfg.watchdog.enabled,
+                  QStringLiteral("watchdog.enabled"), error)
+        || !readInt(watchdog, QStringLiteral("timeoutSec"), 5, 86400, cfg.watchdog.timeoutSec,
+                    QStringLiteral("watchdog.timeoutSec"), error)
+        || !readInt(watchdog, QStringLiteral("checkIntervalSec"), 1, 3600, cfg.watchdog.checkIntervalSec,
+                    QStringLiteral("watchdog.checkIntervalSec"), error)) {
+        return false;
+    }
+    if (cfg.watchdog.checkIntervalSec > cfg.watchdog.timeoutSec)
+        return fail(QStringLiteral("配置项 watchdog.checkIntervalSec（%1）不能大于 watchdog.timeoutSec（%2）")
+                        .arg(cfg.watchdog.checkIntervalSec).arg(cfg.watchdog.timeoutSec));
+
     // ---------- 语义校验 ----------
     cfg.mqtt.host = cfg.mqtt.host.trimmed();
     cfg.mqtt.clientId = cfg.mqtt.clientId.trimmed();
     cfg.mqtt.topicFilter = cfg.mqtt.topicFilter.trimmed();
     cfg.mqtt.statusFilter = cfg.mqtt.statusFilter.trimmed();
+    cfg.mqtt.ackFilter = cfg.mqtt.ackFilter.trimmed();
+    cfg.mqtt.qualityFilter = cfg.mqtt.qualityFilter.trimmed();
     if (cfg.mqtt.host.isEmpty())
         return fail(QStringLiteral("配置项 mqtt.host 不能为空"));
     if (cfg.mqtt.clientId.isEmpty())

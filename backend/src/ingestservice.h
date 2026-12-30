@@ -38,6 +38,8 @@ private:
                 const QString &reason);
     // 设备在线状态主题 vital/{deviceId}/status：载荷 online / offline（也接受 {"status":"online"}）
     void handleStatusMessage(const QString &topic, const QByteArray &payload);
+    // v0.9 设备硬件状态主题 vital/{deviceId}/quality：{"state":"finger_off","ts":...}（也接受纯文本 state）
+    void handleQualityMessage(const QString &topic, const QByteArray &payload);
 
     DatabaseManager *m_db = nullptr;
     Counters m_counters;

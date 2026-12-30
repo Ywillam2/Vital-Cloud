@@ -7,6 +7,8 @@
     "clientId": "vital-cloud-backend",
     "topicFilter": "vital/+/up",
     "statusFilter": "vital/+/status",
+    "ackFilter": "cmd/+/ack",
+    "qualityFilter": "vital/+/quality",
     "qos": 1,
     "keepAliveSec": 60
   },
@@ -73,5 +75,14 @@
     "rawDays": 90,
     "rejectDays": 30,
     "checkIntervalSec": 3600
+  },
+  "command": {
+    "enabled": true,
+    "timeoutSec": 15
+  },
+  "watchdog": {
+    "enabled": true,
+    "timeoutSec": 30,
+    "checkIntervalSec": 5
   }
 }

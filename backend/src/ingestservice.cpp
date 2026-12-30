@@ -47,6 +47,12 @@ void IngestService::handleMessage(const QString &topic, const QByteArray &payloa
 {
     ++m_counters.received;
 
+    // 0) 设备硬件状态主题（vital/{deviceId}/quality，v0.9）走单独分支，不当成生理数据
+    if (topic.endsWith(QLatin1String("/quality"))) {
+        handleQualityMessage(topic, payload);
+        return;
+    }
+
     // 0) 设备在线状态主题（vital/{deviceId}/status）走单独分支，不当成生理数据
     if (topic.endsWith(QLatin1String("/status"))) {
         handleStatusMessage(topic, payload);
@@ -131,4 +137,50 @@ void IngestService::handleStatusMessage(const QString &topic, const QByteArray &
     }
     qInfo().noquote() << QStringLiteral("[状态] 设备=%1 %2")
                              .arg(deviceId, online ? QStringLiteral("上线") : QStringLiteral("离线"));
+}
+
+void IngestService::handleQualityMessage(const QString &topic, const QByteArray &payload)
+{
+    const QString deviceId = deviceIdFromQualityTopic(topic);
+    if (deviceId.isEmpty()) {
+        qWarning().noquote() << QStringLiteral("[硬件状态] 忽略非法的硬件状态主题：%1").arg(topic);
+        return;
+    }
+
+    // 载荷：{"state":"finger_off","ts":176...}；也接受纯文本 state（ts 用云端当前时间）
+    QString state;
+    qint64 ts = QDateTime::currentSecsSinceEpoch();
+    const QString text = QString::fromUtf8(payload).trimmed();
+    if (text.startsWith(QLatin1Char('{'))) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payload);
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            state = obj.value(QStringLiteral("state")).toString().trimmed();
+            const QJsonValue tsVal = obj.value(QStringLiteral("ts"));
+            if (tsVal.isDouble())
+                ts = static_cast<qint64>(tsVal.toDouble());
+        }
+    } else {
+        state = text;
+    }
+    state = state.toLower();
+
+    // 只认三种硬件状态：ok 正常 / finger_off 手指脱落（未佩戴）/ sensor_fault 传感器故障
+    static const QStringList allowed = {QStringLiteral("ok"), QStringLiteral("finger_off"),
+                                        QStringLiteral("sensor_fault")};
+    if (!allowed.contains(state)) {
+        qWarning().noquote() << QStringLiteral("[硬件状态] 设备=%1 状态无法识别：%2")
+                                    .arg(deviceId, text.left(50));
+        return;
+    }
+
+    QString dbError;
+    if (!m_db->setDeviceHwState(deviceId, state, ts, &dbError)) {
+        qWarning().noquote() << QStringLiteral("[硬件状态] 写入失败：%1").arg(dbError);
+        return;
+    }
+    const QString stateText = state == QLatin1String("ok") ? QStringLiteral("ok（正常）")
+                              : state == QLatin1String("finger_off") ? QStringLiteral("finger_off（未佩戴）")
+                                                                     : QStringLiteral("sensor_fault（传感器故障）");
+    qInfo().noquote() << QStringLiteral("[硬件状态] 设备=%1 状态=%2").arg(deviceId, stateText);
 }

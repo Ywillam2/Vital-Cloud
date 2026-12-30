@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QJsonDocument>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStringList>
@@ -220,7 +221,7 @@ bool DatabaseManager::verifySchema(QString *error)
         "SELECT COUNT(*) FROM information_schema.tables "
         "WHERE table_schema = DATABASE() "
         "AND table_name IN ('device', 'vital_record', 'vital_reject', 'alert_event', "
-        "'device_baseline', 'vital_hourly', 'vital_daily')"));
+        "'device_baseline', 'vital_hourly', 'vital_daily', 'device_command')"));
     if (!execOk) {
         noteSqlError(check.lastError());
         if (error) {
@@ -230,12 +231,35 @@ bool DatabaseManager::verifySchema(QString *error)
         return false;
     }
     check.next();
-    if (check.value(0).toInt() < 7) {
+    if (check.value(0).toInt() < 8) {
         if (error) {
             *error = QStringLiteral("数据库 %1 里缺少数据表（应有 device、vital_record、vital_reject、alert_event、"
-                                    "device_baseline、vital_hourly、vital_daily 七张表）。\n"
+                                    "device_baseline、vital_hourly、vital_daily、device_command 八张表）。\n"
                                     "  全新安装：执行 sql/schema.sql；从旧版本升级：依次执行 sql/upgrade_v0.2.sql、"
-                                    "sql/upgrade_v0.3.sql、sql/upgrade_v0.4.sql（脚本都可重复执行，不会删已有数据）。")
+                                    "sql/upgrade_v0.3.sql、sql/upgrade_v0.4.sql、sql/upgrade_v0.5.sql、"
+                                    "sql/upgrade_v0.7.sql、sql/upgrade_v0.9.sql（脚本都可重复执行，不会删已有数据）。")
+                         .arg(m_config.database);
+        }
+        return false;
+    }
+
+    // v0.9：device 表要有硬件状态三列（来自 upgrade_v0.9.sql）
+    QSqlQuery colCheck(m_db);
+    const bool colExecOk = colCheck.exec(QStringLiteral(
+        "SELECT COUNT(*) FROM information_schema.columns "
+        "WHERE table_schema = DATABASE() AND table_name = 'device' "
+        "AND column_name IN ('hw_state', 'hw_state_ts', 'hw_state_at')"));
+    if (!colExecOk) {
+        noteSqlError(colCheck.lastError());
+        if (error)
+            *error = QStringLiteral("检查 device 表列时出错：%1").arg(colCheck.lastError().text());
+        return false;
+    }
+    colCheck.next();
+    if (colCheck.value(0).toInt() < 3) {
+        if (error) {
+            *error = QStringLiteral("数据库 %1 的 device 表缺少 hw_state / hw_state_ts / hw_state_at 三列（v0.9）。\n"
+                                    "  请执行 sql/upgrade_v0.9.sql（可重复执行，不会删已有数据）。")
                          .arg(m_config.database);
         }
         return false;
@@ -395,7 +419,7 @@ bool DatabaseManager::touchDevice(const QString &deviceId, qint64 ts, QString *e
     return true;
 }
 
-bool DatabaseManager::queryDevices(int onlineWindowSec, QJsonArray &rows, QString *error)
+bool DatabaseManager::queryDevices(int onlineWindowSec, int dataTimeoutSec, QJsonArray &rows, QString *error)
 {
     rows = QJsonArray();
     QString openError;
@@ -408,11 +432,18 @@ bool DatabaseManager::queryDevices(int onlineWindowSec, QJsonArray &rows, QStrin
     QSqlQuery q(m_db);
     // online 优先用设备状态主题（LWT）上报的 online 列；设备从没上报过状态（online IS NULL）时
     // 退回“最近 onlineWindowSec 秒内有数据就算在线”的旧判断
+    // v0.9：hw_state* 来自独立主题 vital/{id}/quality；stale 是“最近 dataTimeoutSec 秒没有有效数据”
+    //（看门狗口径，和 LWT 的 online 是两回事：连着但不发数据也会 stale）
     if (!q.prepare(QStringLiteral(
             "SELECT device_id, display_name, last_seen_ts, "
             "  CAST(UNIX_TIMESTAMP(last_seen_at) AS SIGNED) AS last_seen_at, "
             "  CAST(UNIX_TIMESTAMP(status_updated_at) AS SIGNED) AS status_updated_at, "
-            "  COALESCE(online, (last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= ?)) AS is_online "
+            "  COALESCE(online, (last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= ?)) AS is_online, "
+            "  hw_state, hw_state_ts, "
+            "  CAST(UNIX_TIMESTAMP(hw_state_at) AS SIGNED) AS hw_state_at, "
+            "  TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) AS data_age_sec, "
+            "  (SELECT MAX(a.level) FROM alert_event a "
+            "    WHERE a.device_id = device.device_id AND a.acknowledged = 0) AS max_unacked_level "
             "FROM device ORDER BY device_id"))) {
         processError(q.lastError(), error);
         return false;
@@ -432,6 +463,26 @@ bool DatabaseManager::queryDevices(int onlineWindowSec, QJsonArray &rows, QStrin
         o.insert(QStringLiteral("lastSeenAt"), nullableLongLong(q.value(QStringLiteral("last_seen_at"))));
         o.insert(QStringLiteral("statusUpdatedAt"), nullableLongLong(q.value(QStringLiteral("status_updated_at"))));
         o.insert(QStringLiteral("online"), q.value(QStringLiteral("is_online")).toInt() == 1);
+        o.insert(QStringLiteral("hwState"), nullableString(q.value(QStringLiteral("hw_state"))));
+        o.insert(QStringLiteral("hwStateTs"), nullableLongLong(q.value(QStringLiteral("hw_state_ts"))));
+        o.insert(QStringLiteral("hwStateAt"), nullableLongLong(q.value(QStringLiteral("hw_state_at"))));
+        const QVariant age = q.value(QStringLiteral("data_age_sec"));
+        o.insert(QStringLiteral("dataAgeSec"), nullableLongLong(age));
+        o.insert(QStringLiteral("stale"),
+                 !age.isNull() && age.toLongLong() > static_cast<qint64>(dataTimeoutSec));
+
+        // v0.9 三档健康状态（健康 / 警告 / 危险）：由该设备“未确认”预警的最高等级派生，
+        // 不新造判据——警告和危险本来就是 AlertEngine 用个体基线 + 最近数据判出来的。
+        //   3 级（严重）→ danger 危险；1/2 级（提示/警告）→ warning 警告；没有未确认预警 → healthy 健康
+        const QVariant maxUnacked = q.value(QStringLiteral("max_unacked_level"));
+        QString health = QStringLiteral("healthy");
+        if (!maxUnacked.isNull())
+            health = maxUnacked.toInt() >= 3 ? QStringLiteral("danger") : QStringLiteral("warning");
+        o.insert(QStringLiteral("health"), health);
+        o.insert(QStringLiteral("healthText"),
+                 health == QLatin1String("danger")
+                     ? QStringLiteral("危险")
+                     : (health == QLatin1String("warning") ? QStringLiteral("警告") : QStringLiteral("健康")));
         rows.append(o);
     }
     return true;
@@ -1477,5 +1528,308 @@ bool DatabaseManager::queryRejectStats(int hours, QJsonArray &rows, QString *err
         o.insert(QStringLiteral("count"), q.value(QStringLiteral("n")).toLongLong());
         rows.append(o);
     }
+    return true;
+}
+
+// =====================================================================
+// 云端指令（v0.9）：device_command 表
+// =====================================================================
+
+namespace {
+
+QString commandStatusText(const QString &status)
+{
+    if (status == QLatin1String("sent"))
+        return QStringLiteral("已下发，等待设备回执");
+    if (status == QLatin1String("acked"))
+        return QStringLiteral("设备已确认");
+    if (status == QLatin1String("failed"))
+        return QStringLiteral("设备执行失败");
+    if (status == QLatin1String("timeout"))
+        return QStringLiteral("超时未确认");
+    return status;
+}
+
+// 一行 device_command → 接口里的指令 JSON
+QJsonObject commandRowToJson(const QSqlQuery &q)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("cmdId"), q.value(QStringLiteral("cmd_id")).toString());
+    o.insert(QStringLiteral("deviceId"), q.value(QStringLiteral("device_id")).toString());
+    o.insert(QStringLiteral("type"), q.value(QStringLiteral("type")).toString());
+
+    // params 在库里存的是 JSON 文本（如 {"interval":30}）：能解析就返回对象，不能就原样返回字符串
+    const QVariant paramsValue = q.value(QStringLiteral("params"));
+    if (paramsValue.isNull() || paramsValue.toString().trimmed().isEmpty()) {
+        o.insert(QStringLiteral("params"), QJsonObject());
+    } else {
+        const QJsonDocument doc = QJsonDocument::fromJson(paramsValue.toString().toUtf8());
+        if (doc.isObject())
+            o.insert(QStringLiteral("params"), doc.object());
+        else
+            o.insert(QStringLiteral("params"), paramsValue.toString());
+    }
+
+    const QString status = q.value(QStringLiteral("status")).toString();
+    o.insert(QStringLiteral("status"), status);
+    o.insert(QStringLiteral("statusText"), commandStatusText(status));
+    o.insert(QStringLiteral("issuedAt"), nullableLongLong(q.value(QStringLiteral("issued_at"))));
+    o.insert(QStringLiteral("sentAt"), nullableLongLong(q.value(QStringLiteral("sent_at"))));
+    o.insert(QStringLiteral("ackedAt"), nullableLongLong(q.value(QStringLiteral("acked_at"))));
+    o.insert(QStringLiteral("result"), nullableString(q.value(QStringLiteral("result"))));
+    return o;
+}
+
+const QString kCommandColumns = QStringLiteral(
+    "cmd_id, device_id, type, params, status, "
+    "CAST(UNIX_TIMESTAMP(issued_at) AS SIGNED) AS issued_at, "
+    "CAST(UNIX_TIMESTAMP(sent_at) AS SIGNED) AS sent_at, "
+    "CAST(UNIX_TIMESTAMP(acked_at) AS SIGNED) AS acked_at, result");
+
+} // namespace
+
+bool DatabaseManager::deviceExists(const QString &deviceId, bool &exists, QString *error)
+{
+    exists = false;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT COUNT(*) FROM device WHERE device_id = ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    if (!q.exec() || !q.next()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    exists = q.value(0).toInt() > 0;
+    return true;
+}
+
+bool DatabaseManager::setDeviceHwState(const QString &deviceId, const QString &state, qint64 ts,
+                                       QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    // 设备不存在时顺手登记一行（和 setDeviceOnline 一个套路）
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO device (device_id, hw_state, hw_state_ts, hw_state_at) VALUES (?, ?, ?, NOW(3)) "
+            "ON DUPLICATE KEY UPDATE hw_state = ?, hw_state_ts = ?, hw_state_at = NOW(3)"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    q.addBindValue(state);
+    q.addBindValue(ts);
+    q.addBindValue(state);
+    q.addBindValue(ts);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::queryDeviceHwState(const QString &deviceId, QString &state, QString *error)
+{
+    state.clear();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT hw_state FROM device WHERE device_id = ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(deviceId);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (q.next() && !q.value(0).isNull())
+        state = q.value(0).toString();
+    return true;
+}
+
+bool DatabaseManager::insertCommand(const QString &cmdId, const QString &deviceId, const QString &type,
+                                    const QString &paramsJson, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "INSERT INTO device_command (cmd_id, device_id, type, params, status, issued_at, sent_at) "
+            "VALUES (?, ?, ?, ?, 'sent', NOW(3), NOW(3))"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cmdId);
+    q.addBindValue(deviceId);
+    q.addBindValue(type);
+    q.addBindValue(paramsJson.isEmpty() ? QVariant() : QVariant(paramsJson));
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::applyCommandAck(const QString &cmdId, bool ok, const QString &result, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    // 不管当前是 sent 还是已经 timeout，只要回执到了就按回执更正（迟到的回执也算数）
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "UPDATE device_command SET status = ?, acked_at = NOW(3), result = ? WHERE cmd_id = ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(ok ? QStringLiteral("acked") : QStringLiteral("failed"));
+    q.addBindValue(result.isEmpty() ? QVariant() : QVariant(result));
+    q.addBindValue(cmdId);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::applyCommandTimeout(const QString &cmdId, const QString &result, QString *error)
+{
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    // 只把仍是 sent 的标成 timeout：已 acked / failed 的不能被覆盖
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral(
+            "UPDATE device_command SET status = 'timeout', result = ? WHERE cmd_id = ? AND status = 'sent'"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(result.isEmpty() ? QVariant() : QVariant(result));
+    q.addBindValue(cmdId);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::queryCommandStatus(const QString &cmdId, QString &status, bool &found, QString *error)
+{
+    status.clear();
+    found = false;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT status FROM device_command WHERE cmd_id = ?"))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cmdId);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (q.next()) {
+        found = true;
+        status = q.value(0).toString();
+    }
+    return true;
+}
+
+bool DatabaseManager::queryCommand(const QString &cmdId, QJsonObject &row, bool &found, QString *error)
+{
+    row = QJsonObject();
+    found = false;
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT %1 FROM device_command WHERE cmd_id = ?").arg(kCommandColumns))) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    q.addBindValue(cmdId);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (q.next()) {
+        found = true;
+        row = commandRowToJson(q);
+    }
+    return true;
+}
+
+bool DatabaseManager::queryCommands(const QString &deviceId, int limit, QJsonArray &rows, QString *error)
+{
+    rows = QJsonArray();
+    QString openError;
+    if (!ensureOpen(&openError)) {
+        if (error)
+            *error = openError;
+        return false;
+    }
+
+    QSqlQuery q(m_db);
+    const bool prepared = deviceId.isEmpty()
+        ? q.prepare(QStringLiteral("SELECT %1 FROM device_command "
+                                   "ORDER BY issued_at DESC, cmd_id DESC LIMIT ?").arg(kCommandColumns))
+        : q.prepare(QStringLiteral("SELECT %1 FROM device_command WHERE device_id = ? "
+                                   "ORDER BY issued_at DESC, cmd_id DESC LIMIT ?").arg(kCommandColumns));
+    if (!prepared) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    if (!deviceId.isEmpty())
+        q.addBindValue(deviceId);
+    q.addBindValue(limit);
+    if (!q.exec()) {
+        processError(q.lastError(), error);
+        return false;
+    }
+    while (q.next())
+        rows.append(commandRowToJson(q));
     return true;
 }

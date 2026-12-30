@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS device (
   last_seen_at  DATETIME     NULL     COMMENT '服务端最近一次收到该设备数据的时间',
   online            TINYINT(1)  NULL  COMMENT '设备在线状态（由 MQTT 状态主题 vital/{id}/status 维护；NULL=设备从未上报过状态）',
   status_updated_at DATETIME    NULL  COMMENT '最近一次状态上报（online/offline）时间',
+  hw_state          VARCHAR(16) NULL  COMMENT 'v0.9 设备硬件状态（来自 vital/{id}/quality）：ok / finger_off / sensor_fault；NULL=从未上报',
+  hw_state_ts       BIGINT      NULL  COMMENT 'v0.9 硬件状态里带的设备时间（Unix 秒）',
+  hw_state_at       DATETIME(3) NULL  COMMENT 'v0.9 云端收到硬件状态的时间',
   created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次登记时间',
   PRIMARY KEY (device_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='监测设备';
@@ -131,3 +134,18 @@ CREATE TABLE IF NOT EXISTS alert_event (
   KEY idx_device_ts (device_id, ts),
   KEY idx_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预警事件';
+
+-- 控制指令表（v0.9）：云端下发的指令（cmd/{deviceId}/req）与设备回执（cmd/{deviceId}/ack）都记在这里
+CREATE TABLE IF NOT EXISTS device_command (
+  cmd_id      VARCHAR(64)  NOT NULL COMMENT '指令编号（下发报文和回执都带它）',
+  device_id   VARCHAR(32)  NOT NULL COMMENT '目标设备',
+  type        VARCHAR(24)  NOT NULL COMMENT '指令类型：set_interval / report_now / ping',
+  params      VARCHAR(255) NULL     COMMENT '指令参数 JSON 文本，例如 {"interval":30}',
+  status      VARCHAR(16)  NOT NULL COMMENT 'sent=已下发等回执 / acked=设备已确认 / failed=设备拒绝或执行失败 / timeout=超时未回执',
+  issued_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '云端受理时间',
+  sent_at     DATETIME(3)  NULL     COMMENT '发布到 cmd/{id}/req 的时间',
+  acked_at    DATETIME(3)  NULL     COMMENT '收到设备回执的时间',
+  result      VARCHAR(255) NULL     COMMENT '回执说明（设备 detail）或超时说明',
+  PRIMARY KEY (cmd_id),
+  KEY idx_device_issued (device_id, issued_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='云端下发的控制指令记录';

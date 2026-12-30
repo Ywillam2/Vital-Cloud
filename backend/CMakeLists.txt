@@ -23,6 +23,10 @@ qt_add_executable(vital-cloud
     src/alertnotifier.cpp
     src/maintenanceservice.h
     src/maintenanceservice.cpp
+    src/commandservice.h
+    src/commandservice.cpp
+    src/watchdogservice.h
+    src/watchdogservice.cpp
 )
 
 target_link_libraries(vital-cloud PRIVATE

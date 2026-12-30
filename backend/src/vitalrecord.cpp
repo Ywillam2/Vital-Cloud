@@ -91,6 +91,19 @@ QString deviceIdFromStatusTopic(const QString &topic)
     return id;
 }
 
+QString deviceIdFromQualityTopic(const QString &topic)
+{
+    const QStringList parts = topic.split(QLatin1Char('/'));
+    if (parts.size() != 3)
+        return QString();
+    if (parts.at(0) != QLatin1String("vital") || parts.at(2) != QLatin1String("quality"))
+        return QString();
+    const QString id = parts.at(1);
+    if (!deviceIdRegex().match(id).hasMatch())
+        return QString();
+    return id;
+}
+
 bool parseVitalMessage(const QString &topic, const QByteArray &payload, VitalRecord &out, QString &error)
 {
     out = VitalRecord{};

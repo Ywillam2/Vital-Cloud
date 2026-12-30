@@ -9,17 +9,19 @@
 #include "alertnotifier.h"
 #include "appconfig.h"
 #include "baselineservice.h"
+#include "commandservice.h"
 #include "databasemanager.h"
 #include "httpserver.h"
 #include "ingestservice.h"
 #include "maintenanceservice.h"
 #include "mqttservice.h"
+#include "watchdogservice.h"
 
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("vital-cloud"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.3.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.9.0"));
 
     // 日志格式：[时间] 内容
     qSetMessagePattern(QStringLiteral("[%{time yyyy-MM-dd HH:mm:ss}] %{message}"));
@@ -57,8 +59,15 @@ int main(int argc, char *argv[])
     qInfo().noquote() << QStringLiteral("MySQL 已连接：%1:%2 / %3")
                              .arg(config.mysql.host).arg(config.mysql.port).arg(config.mysql.database);
 
-    // ---------- 3. 起 HTTP 查询接口 ----------
-    HttpApiServer http(&database, config.onlineWindowSec);
+    // ---------- 3. MQTT 客户端 + 云端指令服务（v0.9） ----------
+    // 先把对象建出来（还没连 Broker，mqtt.start() 在第 5 步）：HTTP 层要用 CommandService 的指针。
+    MqttService mqtt(config.mqtt);
+    CommandService commands(&database, &mqtt, config.command);
+
+    // ---------- 4. 起 HTTP 查询接口 ----------
+    // 看门狗没启用时给个很大的阈值（24 小时），stale 基本永远是 false
+    const int watchdogTimeoutSec = config.watchdog.enabled ? config.watchdog.timeoutSec : 24 * 3600;
+    HttpApiServer http(&database, &commands, config.onlineWindowSec, watchdogTimeoutSec);
     if (!http.listen(config.http.host, static_cast<quint16>(config.http.port), &error)) {
         qCritical().noquote() << error;
         return 3;
@@ -103,23 +112,46 @@ int main(int argc, char *argv[])
                                  .arg(config.retention.checkIntervalSec);
     }
 
-    // ---------- 5. 接入 MQTT（上行入库 + 下行预警通知） ----------
-    MqttService mqtt(config.mqtt);
+    // ---------- 5. 接入 MQTT（上行入库 + 下行预警通知 + 指令回执路由） ----------
     AlertNotifier notifier(&mqtt, config.alert);
-    QObject::connect(&mqtt, &MqttService::messageReceived, &ingest, &IngestService::handleMessage);
+    // 消息路由：cmd/{deviceId}/ack 交给 CommandService，其余（up / status / quality）交给 IngestService
+    QObject::connect(&mqtt, &MqttService::messageReceived, &ingest,
+                     [&ingest, &commands](const QString &topic, const QByteArray &payload) {
+                         if (topic.startsWith(QLatin1String("cmd/")) && topic.endsWith(QLatin1String("/ack")))
+                             commands.handleAckMessage(topic, payload);
+                         else
+                             ingest.handleMessage(topic, payload);
+                     });
     QObject::connect(&alertEngine, &AlertEngine::alertRaised, &notifier, &AlertNotifier::onAlertRaised);
 
-    qInfo().noquote() << QStringLiteral("订阅主题：%1（QoS %2）").arg(config.mqtt.topicFilter).arg(config.mqtt.qos);
+    qInfo().noquote() << QStringLiteral("订阅主题：%1、%2、%3、%4（QoS %5）")
+                             .arg(config.mqtt.topicFilter, config.mqtt.statusFilter,
+                                  config.mqtt.ackFilter, config.mqtt.qualityFilter)
+                             .arg(config.mqtt.qos);
+    if (config.command.enabled)
+        qInfo().noquote() << QStringLiteral("云端指令服务已启用：超时 %1 秒，白名单 set_interval / report_now / ping")
+                                 .arg(config.command.timeoutSec);
+
+    // ---------- 5.5 数据超时看门狗（v0.9） ----------
+    WatchdogService watchdog(&database, config.watchdog.timeoutSec, config.watchdog.checkIntervalSec);
+    if (config.watchdog.enabled) {
+        watchdog.start();
+        qInfo().noquote() << QStringLiteral("看门狗已启用：超过 %1 秒没有有效数据判失联（每 %2 秒检查一次）")
+                                 .arg(config.watchdog.timeoutSec).arg(config.watchdog.checkIntervalSec);
+    }
+
     mqtt.start();
 
     // ---------- 6. 退出时收尾 ----------
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&mqtt, &baselines, &maintenance, &database]() {
-        maintenance.stop();
-        baselines.stop();
-        mqtt.stop();
-        database.close();
-        qInfo().noquote() << QStringLiteral("vital-cloud 已退出");
-    });
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app,
+                     [&mqtt, &baselines, &maintenance, &watchdog, &database]() {
+                         maintenance.stop();
+                         baselines.stop();
+                         watchdog.stop();
+                         mqtt.stop();
+                         database.close();
+                         qInfo().noquote() << QStringLiteral("vital-cloud 已退出");
+                     });
 
     return app.exec();
 }

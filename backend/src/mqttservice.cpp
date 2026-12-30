@@ -103,10 +103,15 @@ void MqttService::onConnected()
     m_subscriptions.clear();
 
     // 订阅 1：上行生理数据（默认 vital/+/up）；订阅 2：设备在线状态（默认 vital/+/status，LWT 遗嘱）
+    // 订阅 3：指令回执（默认 cmd/+/ack，v0.9）；订阅 4：设备硬件状态（默认 vital/+/quality，v0.9）
     QStringList filters;
     filters << m_config.topicFilter;
     if (!m_config.statusFilter.isEmpty() && m_config.statusFilter != m_config.topicFilter)
         filters << m_config.statusFilter;
+    if (!m_config.ackFilter.isEmpty() && !filters.contains(m_config.ackFilter))
+        filters << m_config.ackFilter;
+    if (!m_config.qualityFilter.isEmpty() && !filters.contains(m_config.qualityFilter))
+        filters << m_config.qualityFilter;
 
     for (const QString &filter : filters) {
         QMqttSubscription *subscription =

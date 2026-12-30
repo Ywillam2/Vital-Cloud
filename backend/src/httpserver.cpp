@@ -11,6 +11,7 @@
 #include <QUrlQuery>
 
 #include "databasemanager.h"
+#include "commandservice.h"
 
 namespace {
 
@@ -26,6 +27,8 @@ constexpr int kDefaultRejectLimit = 50;
 constexpr int kMaxRejectLimit = 500;
 constexpr int kDefaultExportLimit = 50000;
 constexpr int kMaxExportLimit = 200000;
+constexpr int kDefaultCmdLimit = 20;
+constexpr int kMaxCmdLimit = 200;
 
 const char *statusText(int status)
 {
@@ -49,10 +52,13 @@ QJsonObject errorBody(const QString &message)
 
 } // namespace
 
-HttpApiServer::HttpApiServer(DatabaseManager *db, int onlineWindowSec, QObject *parent)
+HttpApiServer::HttpApiServer(DatabaseManager *db, CommandService *commands, int onlineWindowSec,
+                             int watchdogTimeoutSec, QObject *parent)
     : QObject(parent)
     , m_db(db)
+    , m_commands(commands)
     , m_onlineWindowSec(onlineWindowSec)
+    , m_watchdogTimeoutSec(watchdogTimeoutSec)
     , m_startedAtMs(QDateTime::currentMSecsSinceEpoch())
 {
     connect(&m_server, &QTcpServer::newConnection, this, &HttpApiServer::onNewConnection);
@@ -203,6 +209,27 @@ QJsonObject HttpApiServer::route(const QString &path, const QUrlQuery &query, co
 
     // ---------- 写操作（POST） ----------
     if (method == QLatin1String("POST")) {
+        // v0.9 云端指令：POST /api/cmd?device=device001&type=set_interval&interval=30
+        // （type 只能是 set_interval / report_now / ping，白名单和参数校验在 CommandService 里）
+        if (path == QLatin1String("/api/cmd")) {
+            if (m_commands == nullptr) {
+                status = 500;
+                return errorBody(QStringLiteral("云端指令服务未启用"));
+            }
+            const QString device = deviceParam();
+            const QString type = query.queryItemValue(QStringLiteral("type"), QUrl::FullyDecoded).trimmed();
+            QJsonObject command;
+            int commandHttpStatus = 200;
+            QString commandError;
+            if (!m_commands->submit(device, type, query, command, commandHttpStatus, &commandError)) {
+                status = commandHttpStatus;
+                return errorBody(commandError);
+            }
+            QJsonObject o;
+            o.insert(QStringLiteral("ok"), true);
+            o.insert(QStringLiteral("command"), command);
+            return o;
+        }
         if (path == QLatin1String("/api/alerts/ack")) {
             const QString idText = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded).trimmed();
             bool ok = false;
@@ -267,11 +294,12 @@ QJsonObject HttpApiServer::route(const QString &path, const QUrlQuery &query, co
     if (path == QLatin1String("/api/devices")) {
         QJsonArray rows;
         QString dbError;
-        if (!m_db->queryDevices(m_onlineWindowSec, rows, &dbError))
+        if (!m_db->queryDevices(m_onlineWindowSec, m_watchdogTimeoutSec, rows, &dbError))
             return serverError(dbError);
         QJsonObject o;
         o.insert(QStringLiteral("count"), static_cast<qint64>(rows.size()));
         o.insert(QStringLiteral("onlineWindowSec"), m_onlineWindowSec);
+        o.insert(QStringLiteral("watchdogTimeoutSec"), m_watchdogTimeoutSec);
         o.insert(QStringLiteral("devices"), rows);
         return o;
     }
@@ -504,6 +532,48 @@ QJsonObject HttpApiServer::route(const QString &path, const QUrlQuery &query, co
         o.insert(QStringLiteral("hours"), hours);
         o.insert(QStringLiteral("total"), total);
         o.insert(QStringLiteral("reasons"), rows);
+        return o;
+    }
+
+    // ---------- 云端指令（v0.9）：单条状态 ----------
+    if (path == QLatin1String("/api/cmd")) {
+        const QString id = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded).trimmed();
+        if (id.isEmpty())
+            return badRequest(QStringLiteral("缺少 id 参数，例如 /api/cmd?id=0f3c..."));
+        QJsonObject command;
+        bool found = false;
+        QString dbError;
+        if (!m_db->queryCommand(id, command, found, &dbError))
+            return serverError(dbError);
+        if (!found) {
+            status = 404;
+            return errorBody(QStringLiteral("指令 id=%1 不存在").arg(id));
+        }
+        QJsonObject o;
+        o.insert(QStringLiteral("command"), command);
+        return o;
+    }
+
+    // ---------- 云端指令（v0.9）：指令记录列表 ----------
+    if (path == QLatin1String("/api/cmds")) {
+        const QString device = deviceParam();
+        const QString limitText = query.queryItemValue(QStringLiteral("limit"), QUrl::FullyDecoded).trimmed();
+        bool okLimit = true;
+        int limit = limitText.isEmpty() ? kDefaultCmdLimit : limitText.toInt(&okLimit);
+        if (!okLimit || limit <= 0)
+            return badRequest(QStringLiteral("limit 必须是正整数（最大 %1）").arg(kMaxCmdLimit));
+        if (limit > kMaxCmdLimit)
+            limit = kMaxCmdLimit;
+
+        QJsonArray rows;
+        QString dbError;
+        if (!m_db->queryCommands(device, limit, rows, &dbError))
+            return serverError(dbError);
+        QJsonObject o;
+        if (!device.isEmpty())
+            o.insert(QStringLiteral("device"), device);
+        o.insert(QStringLiteral("count"), static_cast<qint64>(rows.size()));
+        o.insert(QStringLiteral("commands"), rows);
         return o;
     }
 

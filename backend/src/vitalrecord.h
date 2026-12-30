@@ -26,6 +26,9 @@ QString deviceIdFromTopic(const QString &topic);
 // 从状态主题解析设备编号：只接受 vital/{deviceId}/status（LWT 在线/离线状态）
 QString deviceIdFromStatusTopic(const QString &topic);
 
+// 从硬件状态主题解析设备编号：只接受 vital/{deviceId}/quality（v0.9 设备硬件状态）
+QString deviceIdFromQualityTopic(const QString &topic);
+
 // 解析 MQTT 报文（主题 + JSON 载荷）。
 // 失败返回 false，error 说明原因（中文，可直接写入 vital_reject.reason）。
 bool parseVitalMessage(const QString &topic, const QByteArray &payload, VitalRecord &out, QString &error);

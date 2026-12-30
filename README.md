@@ -1,7 +1,7 @@
 # vital-cloud · 便携式多生理参数监测仪 云端服务平台
 
 > 毕业设计《面向慢性病患者的便携式多生理参数监测仪与云端预警平台》——云端部分
-> 当前进度：**v0.7 · 联合判定（单侧方向 Z + V_k + R_k + L-of-Q）**——v0.6 的个体化基线 / 预警引擎 / 网页看板继续保留；`alert.risk.enabled=true` 时走《数学公式.md》§4–§5 的联合判定（`docs/alert-engine.md` §9），并有离线仿真对照 + C++ 引擎回放校验（`tools/eval/`）
+> 当前进度：**v0.9 · 云端指令 + 硬件状态 + 看门狗**——v0.7 联合判定 / v0.8 参数择优继续保留；v0.9 新增云端指令服务（`POST /api/cmd` → `cmd/{id}/req` → 设备 `cmd/{id}/ack` → 超时）、设备硬件状态主题（`vital/{id}/quality`）、数据超时看门狗（`/api/devices` 的 `stale`）和三档健康状态（`health`）
 >
 > 先看这一页：**[docs/问题-决策-结果.md](docs/问题-决策-结果.md)** —— 每个问题怎么决策的、代码在哪、现在做到哪一步
 
@@ -28,7 +28,8 @@
 - **照护端网页看板**（v0.6）：`web/index.html`，零依赖，五个页面：总览 / 趋势 / 预警 / 数据质量 / 设备
 - **v0.7 联合判定**（`alert.risk.enabled=true`）：静息门控 → 方向感知单侧 Z（SpO2 只看低侧，其余只看高侧）→ 多参数联合 R_k → 波动度失稳 V_k → L-of-Q 门控；`alert_event` 新增 `trigger_rule` / `risk_score` / `z_score` / `vol_ratio`，`/api/alerts` 与看板预警页同步显示
 - **判定规则离线对照实验**（`tools/eval/`）：带真值标签的仿真队列（5 个种子 × 标准 / 亚临床两个场景），对比固定阈值 / 个体化基线 / 静息门控 / 方向感知单侧 Z / 波动度失稳 V_k / 多参数联合 R_k，结果见 `docs/experiment-report.md`（终版：方向感知单侧 Z 把误报 4.49 → 0.15 时段/人天、富集 64 倍；亚临床场景下 R_k 把检出 85.8% → 90.0%；择优参数已写回 config：kJoint 1.5、gammaV 1.2、gate 4/5）
-- 14 个 HTTP 接口（12 个 GET 查询 + 2 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
+- 17 个 HTTP 接口（14 个 GET 查询 + 3 个 POST 写操作）：以后的 Qt 桌面看板 / 网页 / Android 看板都调这一套，不用重新写后端
+- **v0.9 云端指令 + 硬件状态 + 看门狗**：`POST /api/cmd` 下发指令（白名单 `set_interval` / `report_now` / `ping`）→ 发布 `cmd/{deviceId}/req` → 设备回 `cmd/{deviceId}/ack` → `device_command` 状态 `sent/acked/failed/timeout`（`command.timeoutSec` 默认 15 秒）；设备硬件状态走 `vital/{deviceId}/quality`（`ok` / `finger_off` / `sensor_fault`）；`/api/devices` 新增 `hwState`、`dataAgeSec`、`stale`（看门狗：30 秒没有效数据判失联）、`health` / `healthText`（健康 / 警告 / 危险）。报文见 `docs/protocol.md` §6–§8；`vital-sim` 也能回 ack（收到 `set_interval` / `report_now` / `ping` 会执行并回执）
 - 板子到手后：固件按 `docs/protocol.md` 发同样的 JSON 即可，云端一行不用改
 
 ## 2. 目录结构
@@ -52,7 +53,9 @@ vital-cloud/
 │       ├─ alertengine.*        预警引擎：持续确认、分级、冷却、解释文案
 │       ├─ alertnotifier.*      通知调度：发布 alert/{deviceId}/notify
 │       ├─ maintenanceservice.* 数据维护：定期清理过期原始记录 / 拒收留底（v0.3）
-│       └─ httpserver.*         轻量 HTTP 接口（建在 QTcpServer 上，支持 POST 确认预警）
+│       ├─ commandservice.*     云端指令：POST /api/cmd → cmd/{id}/req → 等 ack / 超时（v0.9）
+│       ├─ watchdogservice.*    数据超时看门狗：30 秒没有效数据判失联（v0.9）
+│       └─ httpserver.*         轻量 HTTP 接口（建在 QTcpServer 上，支持 POST）
 ├─ simulator/                ★ 模拟设备 vital-sim
 │   └─ src/main.cpp
 ├─ sql/
@@ -62,6 +65,7 @@ vital-cloud/
 │   ├─ upgrade_v0.4.sql      v0.3 → v0.4 升级脚本（建 vital_daily 并按本地日期回填）
 │   ├─ upgrade_v0.5.sql      v0.4 → v0.5 升级脚本（device 表加 online / status_updated_at）
 │   ├─ upgrade_v0.7.sql      v0.6 → v0.7 升级脚本（device_baseline 加 vol_*；alert_event 加 trigger_rule / risk_score / z_score / vol_ratio）
+│   ├─ upgrade_v0.9.sql      v0.8 → v0.9 升级脚本（建 device_command 表；device 表加 hw_state / hw_state_ts / hw_state_at）
 │   └─ create_user.sql       建专用数据库账号 vital
 ├─ broker/
 │   ├─ mosquitto.auth.conf   Mosquitto 开启账号鉴权的配置
@@ -262,7 +266,7 @@ curl.exe "http://127.0.0.1:8080/api/vital/latest?device=device001"
 | 接口 | 参数 | 说明 |
 |---|---|---|
 | `GET /api/health` | — | 服务状态、服务器时间、已运行秒数 |
-| `GET /api/devices` | — | 已登记设备列表；`online` = 最近 `onlineWindowSec`（默认 120）秒内收到过数据 |
+| `GET /api/devices` | — | 已登记设备列表；`online` = 连接在线（LWT，最近 `onlineWindowSec` 秒有数据兜底）；v0.9 还有 `hwState`（硬件状态）、`dataAgeSec`、`stale`（看门狗：多久没数据 / 是否失联）、`health` / `healthText`（健康 / 警告 / 危险） |
 | `GET /api/vital/latest` | `device` 必填 | 某设备最新一条记录 |
 | `GET /api/vital/history` | `device` 必填，`from`、`to`（Unix 秒，可省，默认 0 ~ 现在），`limit`（默认 200，最大 2000） | 时间区间内**最近 limit 条**，按时间**升序**返回，方便画曲线 |
 | `GET /api/vital/stats` | `device` 必填，`hours`（默认 24，最大 2160） | 最近 N 小时的条数、均值 / 最小 / 最大 |
@@ -275,15 +279,26 @@ curl.exe "http://127.0.0.1:8080/api/vital/latest?device=device001"
 | `GET /api/baseline` | `device` 可省（不传=所有设备） | 个体化基线：样本数、中心、波动度、上下限、`personalized` 是否已启用个体化阈值 |
 | `GET /api/alerts` | `device` 可省，`limit`（默认 50，最大 500） | 预警事件列表（按时间倒序），每条带 `level`/`levelText`、`message` 解释、`acknowledged` 等 |
 | `POST /api/alerts/ack` | `id` 必填（查询串，如 `?id=1`） | 确认（标记已读）一条预警；返回 `{ok, id, alreadyAcknowledged}` |
+| `POST /api/cmd` | `device`、`type` 必填（查询串）；`set_interval` 还要 `interval`（2~3600） | 云端下发指令（v0.9）：返回 `{ok, command:{cmdId, status, ...}}`；白名单 `set_interval` / `report_now` / `ping` |
+| `GET /api/cmd` | `id` 必填 | 单条指令当前状态：`status`（sent / acked / failed / timeout）、`statusText`、`result` 等，v0.9 |
+| `GET /api/cmds` | `device` 可省，`limit`（默认 20，最大 200） | 最近指令记录（按时间倒序），v0.9 |
 
 所有响应都是 UTF-8 JSON，`Content-Type: application/json; charset=utf-8`，并带 `Access-Control-Allow-Origin: *`（网页看板可直接跨域 fetch）。
 出错时返回 `{"error": "原因"}`：400 参数错、404 没数据 / 接口不存在、405 方法不对、500 数据库错。
-写操作只有 `POST /api/alerts/ack` 一个，其余都是 GET。
+写操作有 `POST /api/alerts/ack`、`POST /api/cmd`、`POST /api/device/rename` 三个，其余都是 GET。
 
 确认预警示例：
 
 ```
 curl.exe -X POST "http://127.0.0.1:8080/api/alerts/ack?id=1"
+```
+
+云端指令示例（v0.9，`vital-sim` 收到会执行并回 ack）：
+
+```
+curl.exe -X POST "http://127.0.0.1:8080/api/cmd?device=device001&type=set_interval&interval=30"
+curl.exe "http://127.0.0.1:8080/api/cmd?id=<上一步返回的 cmdId>"
+curl.exe "http://127.0.0.1:8080/api/cmds?device=device001&limit=5"
 ```
 
 ### 响应示例
@@ -512,6 +527,7 @@ mosquitto.exe -c mosquitto.auth.conf -v
 > v0.6 已完成（照护端看板）：`web/` 零依赖网页看板（总览 / 趋势 / 预警 / 数据质量 / 设备），原生 JS + 自绘 SVG 图表
 > v0.7 已完成（联合判定）：单侧方向 Z + V_k + R_k + L-of-Q 写进 `AlertEngine`（`alert.risk.enabled=true`）；离线仿真对照 + C++ 引擎回放见 `docs/experiment-report.md`、`tools/eval/`
 > v0.8 已完成（参数择优，2026-12-29）：对比实验终版（5 种子 × 标准/亚临床两场景）→ `alert.risk` 改 `kJoint` 2.0→1.5、`gammaV` 1.5→1.2、`gateL/gateQ` 3/3→4/5（标准场景误报 0.16→0.07 时段/人天、提前量 +10.3→+13.8 h；亚临床检出 90.8%→100%），见 `docs/experiment-report.md` §8
+> v0.9 已完成（云端指令 + 硬件状态 + 看门狗，2026-12-30）：`POST /api/cmd` 下发指令（白名单 `set_interval` / `report_now` / `ping`）→ `cmd/{id}/req` → 设备 `cmd/{id}/ack` → `device_command` 状态 `sent/acked/failed/timeout`（默认 15 秒超时）；`vital/{id}/quality` 硬件状态 → `device.hw_state`；数据超时看门狗（30 秒无数据 → `stale`）+ 三档健康状态（`/api/devices` 的 `health`）；`vital-sim` 支持指令回执。**客户端（Qt 上位机）与固件侧（收 req 回 ack、发 quality）还没做**；已有库要先跑 `sql/upgrade_v0.9.sql`
 
 1. **看板**：Qt 桌面端 / 网页 / Android 任选，统一调第 5 节的接口（Qt 用 `QNetworkAccessManager`，网页用 `fetch`，Android 也一样）。看板要画的：实时曲线（`/api/vital/history`）、个人基线与阈值带（`/api/baseline`）、预警列表与确认按钮（`/api/alerts` + `POST /api/alerts/ack`）
 2. **设备在线状态**：设备用 MQTT 遗嘱消息（LWT）发 `vital/{deviceId}/status`，后端订阅后更新 `device` 表 / 新增 online 字段（`/api/devices` 的 online 就能从“看最后活跃时间”升级成真正的在线状态）

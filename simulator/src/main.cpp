@@ -16,6 +16,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMqttClient>
+#include <QMqttSubscription>
+#include <QMqttTopicFilter>
 #include <QMqttTopicName>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -77,7 +79,7 @@ int main(int argc, char *argv[])
         qCritical().noquote() << QStringLiteral("--port 必须是 1~65535 的整数");
         return 1;
     }
-    const int intervalSec = parser.value(QStringLiteral("interval")).toInt(&ok);
+    int intervalSec = parser.value(QStringLiteral("interval")).toInt(&ok);
     if (!ok || intervalSec < 1 || intervalSec > 2000000) {
         qCritical().noquote() << QStringLiteral("--interval 必须是 1 ~ 2000000 之间的整数（单位：秒）");
         return 1;
@@ -216,6 +218,8 @@ int main(int argc, char *argv[])
         qInfo().noquote() << QStringLiteral("[MQTT] 已连接 %1:%2，开始向 %3 发布（场景=%4，间隔=%5 秒）")
                                  .arg(host).arg(port).arg(topic, scenario).arg(intervalSec);
         client.publish(QMqttTopicName(statusTopic), QByteArrayLiteral("online"), 1, true);   // 上线状态
+        // v0.9：订阅云端指令主题 cmd/{deviceId}/req（收到后执行并回 cmd/{deviceId}/ack）
+        client.subscribe(QMqttTopicFilter(QStringLiteral("cmd/%1/req").arg(deviceId)), 1);
         if (done)
             return;
         if (publishAndCheckDone())
@@ -240,6 +244,61 @@ int main(int argc, char *argv[])
                 client.connectToHost();
         });
     });
+
+    // ---------- v0.9 云端指令：收到 cmd/{deviceId}/req → 执行 → 回 cmd/{deviceId}/ack ----------
+    auto publishAck = [&](const QString &cmdId, bool ok, const QString &detail) {
+        QJsonObject state;
+        state.insert(QStringLiteral("interval"), intervalSec);
+        QJsonObject ack;
+        ack.insert(QStringLiteral("cmdId"), cmdId);
+        ack.insert(QStringLiteral("status"), ok ? QStringLiteral("ok") : QStringLiteral("failed"));
+        ack.insert(QStringLiteral("detail"), detail);
+        ack.insert(QStringLiteral("state"), state);
+        ack.insert(QStringLiteral("ts"), QDateTime::currentSecsSinceEpoch());
+        client.publish(QMqttTopicName(QStringLiteral("cmd/%1/ack").arg(deviceId)),
+                       QJsonDocument(ack).toJson(QJsonDocument::Compact), 1);
+        qInfo().noquote() << QStringLiteral("[指令回执] cmdId=%1 %2 %3")
+                                 .arg(cmdId, ok ? QStringLiteral("ok") : QStringLiteral("failed"), detail);
+    };
+
+    QObject::connect(&client, &QMqttClient::messageReceived, &app,
+                     [&](const QByteArray &message, const QMqttTopicName &msgTopic) {
+                         const QString name = msgTopic.name();
+                         if (!name.endsWith(QLatin1String("/req"))
+                             || !name.startsWith(QStringLiteral("cmd/%1/").arg(deviceId)))
+                             return;
+                         const QJsonDocument doc = QJsonDocument::fromJson(message);
+                         if (!doc.isObject())
+                             return;
+                         const QJsonObject o = doc.object();
+                         const QString cmdId = o.value(QStringLiteral("cmdId")).toString();
+                         const QString type = o.value(QStringLiteral("type")).toString();
+                         if (cmdId.isEmpty()) {
+                             qWarning().noquote() << QStringLiteral("[指令] 收到的指令缺 cmdId，忽略");
+                             return;
+                         }
+                         if (type == QLatin1String("set_interval")) {
+                             const int v = o.value(QStringLiteral("params"))
+                                               .toObject()
+                                               .value(QStringLiteral("interval"))
+                                               .toInt();
+                             if (v >= 2 && v <= 3600) {
+                                 intervalSec = v;
+                                 pubTimer.setInterval(v * 1000);
+                                 publishAck(cmdId, true,
+                                            QStringLiteral("上报间隔已改为 %1 秒（仅本次通电有效）").arg(v));
+                             } else {
+                                 publishAck(cmdId, false, QStringLiteral("interval 超出 2~3600 秒，拒绝执行"));
+                             }
+                         } else if (type == QLatin1String("report_now")) {
+                             publishSample();
+                             publishAck(cmdId, true, QStringLiteral("已立即采样并上报一次"));
+                         } else if (type == QLatin1String("ping")) {
+                             publishAck(cmdId, true, QStringLiteral("pong"));
+                         } else {
+                             publishAck(cmdId, false, QStringLiteral("不支持的指令类型：%1").arg(type));
+                         }
+                     });
 
     qInfo().noquote() << QStringLiteral("[MQTT] 正在连接 %1:%2 ...").arg(host).arg(port);
     client.connectToHost();

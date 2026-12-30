@@ -12,6 +12,8 @@ struct MqttConfig {
     QString clientId = QStringLiteral("vital-cloud-backend");
     QString topicFilter = QStringLiteral("vital/+/up");
     QString statusFilter = QStringLiteral("vital/+/status");   // 设备在线/离线状态（LWT），留空则忽略
+    QString ackFilter = QStringLiteral("cmd/+/ack");            // v0.9 指令回执（设备 → 云端），留空则忽略
+    QString qualityFilter = QStringLiteral("vital/+/quality");  // v0.9 设备硬件状态（未佩戴/传感器故障），留空则忽略
     int qos = 1;              // 0 / 1 / 2
     int keepAliveSec = 60;
 };
@@ -155,12 +157,28 @@ struct RetentionConfig {
     int checkIntervalSec = 3600;  // 多久检查一次
 };
 
+// v0.9 云端指令服务（config.json 的 "command" 段）
+struct CommandConfig {
+    bool enabled = true;
+    int timeoutSec = 15;          // 下发后多久没收到设备回执（cmd/{id}/ack）算超时
+};
+
+// v0.9 数据超时看门狗（config.json 的 "watchdog" 段）：
+// 比 LWT（连接断没断）再深一层——连着但不发数据也算失联
+struct WatchdogConfig {
+    bool enabled = true;
+    int timeoutSec = 30;          // 超过多少秒没收到该设备的有效数据 → 判失联（需检修）
+    int checkIntervalSec = 5;     // 多久扫描一次
+};
+
 struct AppConfig {
     MqttConfig mqtt;
     MysqlConfig mysql;
     HttpConfig http;
     AlertConfig alert;
     RetentionConfig retention;
+    CommandConfig command;
+    WatchdogConfig watchdog;
     int onlineWindowSec = 120;   // 超过多少秒没收到数据算“离线”
 };
 
