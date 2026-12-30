@@ -142,7 +142,7 @@
 | `type` | `set_interval` / `report_now` / `ping` |
 | `params` | 参数对象：`set_interval` 为 `{"interval":30}`（1~3600 秒），其余为 `{}` |
 | `issuedAt` | 下发时间，Unix 秒 |
-| `expireAt` | 过期时间，Unix 秒；设备收到时已过期就不执行（回 `failed`） |
+| `expireAt` | 过期时间，Unix 秒；设备收到时已过期就不执行（回 `failed`）。云端的取值 = `issuedAt + command.timeoutSec + 60`——多出的 60 秒是给设备时钟偏差的宽限（实测设备时钟比电脑快过 ~26 秒） |
 
 示例：`{"cmdId":"6f1c...","type":"set_interval","params":{"interval":30},"issuedAt":1767000000,"expireAt":1767000015}`
 

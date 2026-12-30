@@ -61,7 +61,9 @@ bool CommandService::submit(const QString &deviceId, const QString &type, const 
     // 3) 生成 cmdId、写库（status=sent，sent_at=NOW(3)）
     const QString cmdId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const qint64 issuedAt = QDateTime::currentSecsSinceEpoch();
-    const qint64 expireAt = issuedAt + m_config.timeoutSec;
+    // 设备按自己的时钟判断过期；设备时钟与云端可能差几十秒（实测差过 ~26 秒），
+    // 所以在“等回执超时 timeoutSec”之外再宽限 60 秒，避免刚下发就被设备判“已过期”
+    const qint64 expireAt = issuedAt + m_config.timeoutSec + 60;
     const QString paramsJson = params.isEmpty()
                                    ? QString()
                                    : QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact));
