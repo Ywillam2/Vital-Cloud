@@ -181,7 +181,7 @@ void HttpApiServer::handleRequest(QTcpSocket *socket, const QByteArray &requestH
     }
 
     // CSV 导出单独走（返回的不是 JSON）
-    if (method == QLatin1String("GET") && path == QLatin1String("/api/export")) {
+    if (method == QByteArrayLiteral("GET") && path == QLatin1String("/api/export")) {
         handleExport(socket, QUrlQuery(url));
         return;
     }
@@ -208,7 +208,7 @@ QJsonObject HttpApiServer::route(const QString &path, const QUrlQuery &query, co
     };
 
     // ---------- 写操作（POST） ----------
-    if (method == QLatin1String("POST")) {
+    if (method == QByteArrayLiteral("POST")) {
         // v0.9 云端指令：POST /api/cmd?device=device001&type=set_interval&interval=30
         // （type 只能是 set_interval / report_now / ping，白名单和参数校验在 CommandService 里）
         if (path == QLatin1String("/api/cmd")) {

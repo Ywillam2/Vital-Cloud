@@ -7,7 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # 需要 Qt 的 Core / Network / Sql / Mqtt 四个模块
 # 其中 Mqtt 是附加模块（Qt Maintenance Tool 里 “Qt MQTT”），没装会在这里报错
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Sql Mqtt)
+# 最低 6.4：云服务器 Ubuntu 24.04 自带 Qt 6.4.2（配源码编译的 Qt MQTT）；Windows 的 Qt 6.10 也满足
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network Sql Mqtt)
 
 qt_standard_project_setup()
 
